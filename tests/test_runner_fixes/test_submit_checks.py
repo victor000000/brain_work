@@ -80,6 +80,7 @@ def test_the_post_is_gated_after_max_undecided_rounds(monkeypatch, conn):
     """
     from runner.submit import flow
 
+    monkeypatch.setattr(flow, "_scope_block_reason", lambda *a: "")
     monkeypatch.setattr(flow, "ensure_description", lambda *a: None)
     posted = []
     monkeypatch.setattr(flow, "try_submit", lambda *a: posted.append(1) or (403, None))
@@ -105,6 +106,7 @@ def test_the_gate_lapses_when_the_cooldown_expires(monkeypatch, conn, allowed_al
     """
     from runner.submit import flow
 
+    monkeypatch.setattr(flow, "_scope_block_reason", lambda *a: "")
     monkeypatch.setattr(flow, "ensure_description", lambda *a: None)
     posted = []
     monkeypatch.setattr(flow, "try_submit", lambda *a: posted.append(1) or (403, None))

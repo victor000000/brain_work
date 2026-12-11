@@ -55,6 +55,21 @@ def test_a_partition_used_as_a_number_is_a_violation():
     assert "sector_code" in v["blocked"]
 
 
+def test_pv20_catalog_labels_do_not_permit_pretax_profit_or_model_inputs():
+    verdict = validate_expression("rank(ts_regression(opr_9_feature8_predictor, pv20_preindicator_3_feature0, 63))")
+    assert verdict["status"] == "violation"
+    assert verdict["detail"] == {
+        "opr_9_feature8_predictor": "model",
+        "pv20_preindicator_3_feature0": "analyst",
+    }
+    assert classify_leaf("pv20_preindicator_3_feature0_800") == "analyst"
+    assert classify_leaf("pv20_pre_indicator_3_feature0_800") == "analyst"
+    assert classify_leaf("pv20_gpsindicator_n_feature1") == "analyst"
+    assert classify_leaf("pv20_indicator_o_feature5") == "analyst"
+    assert classify_leaf("opr_n_feature1_predictor") == "model"
+    assert classify_leaf("pv20_02_spcd_rd") == "pv"
+
+
 def test_an_unresolvable_leaf_requires_review_not_permission():
     v = validate_expression("rank(mystery_field_zz)")
     assert v["status"] == "review", v

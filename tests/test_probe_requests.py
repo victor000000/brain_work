@@ -24,6 +24,7 @@ def conn():
 
 @pytest.fixture(autouse=True)
 def scoped_fields(monkeypatch):
+    monkeypatch.setattr(probe_validation, "validate_atom_datasets", lambda *a: "pv1")
     monkeypatch.setattr(probe_validation, "target_pools", lambda *args: ({"close", "volume"}, set(), set()))
     monkeypatch.setattr(probe_validation, "load_operator_names", lambda _conn: {"rank"})
 
@@ -70,6 +71,15 @@ def test_duplicate_requests_are_immutable_and_ingested_once(conn, tmp_path):
     assert outcomes[0]["plan_sha256"] == first["plan_sha256"]
     assert probe_requests.ingest_probe_requests(conn, tmp_path / "inbox") == []
     assert conn.execute("SELECT COUNT(*) FROM probe_batches").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("name", ["cash", "shares"])
+def test_request_rejects_native_reserved_binding_before_staging(tmp_path, name):
+    inbox = tmp_path / "inbox"
+    path = plan_file(tmp_path, [f"{name} = close * volume; rank({name})"])
+    with pytest.raises(ValueError, match=f"BRAIN reserves the variable name '{name}'"):
+        probe_requests.request_probe_plan(path, inbox)
+    assert not inbox.exists()
 
 
 def test_invalid_later_batch_cannot_partially_enqueue(conn, tmp_path):

@@ -29,6 +29,7 @@ def test_native_rejected_and_factored_regression():
 def test_probe_enforces_boundary_before_field_expansion(monkeypatch):
     monkeypatch.setattr(probe_validation, "target_pools", lambda *a: ({"close"}, set(), set()))
     monkeypatch.setattr(probe_validation, "load_operator_names", lambda *a: {"rank"})
+    monkeypatch.setattr(probe_validation, "validate_atom_datasets", lambda *a: "pv1")
     settings = make_settings("USA", "TOP3000", 1, neutralization="SLOW", decay=5, truncation=0.05)
     valid = "+".join(["rank(close)"] * 32) + "+close"
     assert operator_count(valid) == 64

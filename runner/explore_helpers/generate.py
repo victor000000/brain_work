@@ -4,6 +4,7 @@ import random
 
 import core.budget as budget
 from core.regions import REGION_CONFIGS
+from core.scope import known_out_of_scope_fields
 from generator.diversity_picker import pyramid3_weighted_pick
 from generator.field_picker_matrix import set_target_category
 from generator.interface import generate
@@ -11,10 +12,32 @@ from runner.explore_helpers import polish
 from runner.explore_helpers._constants import BATCH_SIZE, elog
 from runner.explore_helpers.polish_claim import release_unsubmitted_claim
 from runner.probe_queue import submit_queued_probe
+from runner.probe_validation import validate_atom_sources
 from runner.settings_factory import make_settings, pick_neutralization
 from runner.submit_batch import submit_batch
 
 _rng = random.Random()
+
+
+def _source_problem(conn, expressions, language, region, universe, delay, *, target_category=None):
+    try:
+        fields = validate_atom_sources(conn, expressions, language, region, universe, delay)
+    except ValueError as error:
+        return str(error)
+    blocked = known_out_of_scope_fields(fields)
+    if blocked:
+        return "out-of-scope numeric inputs: " + ", ".join(blocked)
+    if target_category:
+        placeholders = ",".join("?" for _ in fields)
+        rows = conn.execute(
+            "SELECT DISTINCT category_id FROM data_fields WHERE region=? AND universe=? AND delay=? "
+            f"AND type IN ('MATRIX','VECTOR') AND id IN ({placeholders})",
+            (region, universe, delay, *sorted(fields)),
+        ).fetchall()
+        categories = {category.split("-", 1)[0] if category else None for (category,) in rows}
+        if categories != {target_category}:
+            return f"numeric dataset does not match {target_category} target"
+    return None
 
 
 def _generate_with_target(
@@ -33,7 +56,23 @@ def _generate_with_target(
             neutralization,
             target_category,
         )
-        return generate(conn, region, delay, universe, max_expressions, neutralization=neutralization)
+        return generate(
+            conn,
+            region,
+            delay,
+            universe,
+            max_expressions,
+            neutralization=neutralization,
+            source_problem=lambda expression: _source_problem(
+                conn,
+                [expression],
+                "FASTEXPR",
+                region,
+                universe,
+                delay,
+                target_category=target_category,
+            ),
+        )
     finally:
         set_target_category(None)
 
@@ -80,21 +119,30 @@ def generate_and_submit(session, conn, batch_idx, *, max_expressions=BATCH_SIZE)
                 decay=plan.get("decay"),
                 truncation=plan.get("truncation"),
             )
+            problem = _source_problem(
+                conn,
+                plan["expressions"],
+                settings["language"],
+                settings["region"],
+                settings["universe"],
+                settings["delay"],
+            )
         except Exception:
             # No POST was attempted, so this claim cannot have created work.
             release_unsubmitted_claim(conn, plan, definitely_unsubmitted=True)
             raise
-        # Only transport-level proof can return this claim: None and even a
-        # later CONCURRENT/BUDGET may follow an earlier, accepted-but-unheard
-        # POST. The retry loop keeps the full request history for this callback.
-        return submit_batch(
-            session,
-            plan["expressions"],
-            settings,
-            batch_idx,
-            conn,
-            on_definitely_unsubmitted=lambda: release_unsubmitted_claim(conn, plan, definitely_unsubmitted=True),
-        )
+        if problem is None:
+            # A later CONCURRENT/BUDGET may follow an earlier, accepted-but-unheard POST.
+            return submit_batch(
+                session,
+                plan["expressions"],
+                settings,
+                batch_idx,
+                conn,
+                on_definitely_unsubmitted=lambda: release_unsubmitted_claim(conn, plan, definitely_unsubmitted=True),
+            )
+        elog.warning("B%d: polish scope blocked: %s", batch_idx, problem)
+        release_unsubmitted_claim(conn, plan, definitely_unsubmitted=True)
 
     config, target_category = pyramid3_weighted_pick(conn, REGION_CONFIGS)
     if config is None:

@@ -11,7 +11,8 @@ import time  # noqa: F401 - tests patch flow.time to freeze the cooldown clock
 
 from checker.auto_check_deferrals import _note_deferral
 from core.log import get_file_logger
-from core.scope import dispatch_block_reason, validate_expression
+from core.scope import known_out_of_scope_fields
+from runner.probe_validation import validate_atom_sources
 from runner.submit.held import DRAIN_PER_PASS, drain_held_queue  # noqa: F401
 from runner.submit.outcome import update_alpha_status
 from runner.submit.throttle import (  # noqa: F401
@@ -49,7 +50,7 @@ def _do_check_and_submit(session, conn, alpha_id):
 
     if needs_reconciliation(conn, alpha_id):
         clog.info("%s: reconciling existing submission request with GET only", alpha_id)
-        result = verify_submission(session, conn, alpha_id)
+        result = verify_submission(session, conn, alpha_id, reconciling=True)
         if result == "SUBMITTED":
             mark_verified(conn, alpha_id)
         return result
@@ -75,23 +76,21 @@ def _do_check_and_submit(session, conn, alpha_id):
         _note_deferral(conn, alpha_id)
         clog.warning("%s: %d undecided submit rounds — cooling down, not re-POSTing", alpha_id, rounds)
         return "CHECK_UNAVAILABLE_GIVEUP"
-
-    # A retry after an explicit rejection is a new request. Check its
-    # expression before either remote write, just as on its first attempt.
-    verdict = _scope_verdict(session, alpha_id)
-    if verdict is None:
+    reason = _scope_block_reason(session, conn, alpha_id)
+    if reason is None:
         _note_deferral(conn, alpha_id)
-        clog.info("Deferring %s because its expression is unavailable for scope validation", alpha_id)
-        return "CHECK_UNAVAILABLE"
-    if reason := dispatch_block_reason(verdict):
+        return "CHECK_INCOMPLETE"
+    if reason:
         clog.warning("scope-blocked %s: %s", alpha_id, reason)
         store_checks(conn, alpha_id, [{"name": "SCOPE_COMPLIANCE", "result": "FAIL", "value": None, "limit": None}])
         return "SCOPE_BLOCKED"
 
+    # Step 1: Patch description (REQUIRED by BRAIN)
     ensure_description(session, alpha_id, conn)
+
     if not begin_request(conn, alpha_id):
         # Another owner may have claimed it since the initial read.
-        result = verify_submission(session, conn, alpha_id)
+        result = verify_submission(session, conn, alpha_id, reconciling=True)
         if result == "SUBMITTED":
             mark_verified(conn, alpha_id)
         return result
@@ -129,11 +128,12 @@ def _do_check_and_submit(session, conn, alpha_id):
 API_BASE = "https://api.worldquantbrain.com"
 
 
-def _scope_verdict(session, alpha_id):
-    """Return the expression verdict, or None when the detail needs a retry."""
+def _scope_block_reason(session, conn, alpha_id):
+    """Return an empty string on admission, or None if native evidence is incomplete."""
     try:
         resp = session.get(f"{API_BASE}/alphas/{alpha_id}", timeout=60)
         if resp.status_code != 200:
+            clog.warning("scope detail unavailable for %s: HTTP %s", alpha_id, resp.status_code)
             return None
         payload = resp.json()
     except Exception as e:
@@ -147,7 +147,30 @@ def _scope_verdict(session, alpha_id):
     code = regular.get("code")
     if not isinstance(code, str) or not code.strip():
         return None
-    return validate_expression(code)
+    classifications = payload.get("classifications")
+    if not isinstance(classifications, list) or not all(
+        isinstance(entry, dict) and isinstance(entry.get("id"), str) for entry in classifications
+    ):
+        return None
+    data_usage = {entry["id"] for entry in classifications if entry["id"].startswith("DATA_USAGE:")}
+    if not data_usage:
+        return None
+    if data_usage != {"DATA_USAGE:SINGLE_DATA_SET"}:
+        return "native data usage is outside ATOM scope"
+    settings = payload.get("settings")
+    if not isinstance(settings, dict):
+        return None
+    region, universe, delay, language = (settings.get(k) for k in ("region", "universe", "delay", "language"))
+    if not all(isinstance(value, str) and value for value in (region, universe)) or type(delay) is not int:
+        return None
+    if language not in ("FASTEXPR", "PYTHON"):
+        return None
+    try:
+        fields = validate_atom_sources(conn, [code], language, region, universe, delay)
+    except ValueError as error:
+        return str(error)
+    blocked = known_out_of_scope_fields(fields)
+    return "out-of-scope numeric inputs: " + ", ".join(blocked) if blocked else ""
 
 
 def check_and_submit(session, conn, alpha_id):

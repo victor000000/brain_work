@@ -54,8 +54,8 @@ def run_explore_loop(session, conn, max_concurrent=6):
         except Exception as e:
             elog.error("periodic_maintenance failed: %s", e, exc_info=True)
 
-        if not state["budget_exhausted"] and budget.is_exhausted():
-            state["budget_exhausted"] = True
+        if not state["budget_exhausted"] or state["inflight"]:
+            state["budget_exhausted"] = budget.is_exhausted()
 
         try:
             sleep_after_pass(state)

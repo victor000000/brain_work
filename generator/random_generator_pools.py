@@ -32,19 +32,20 @@ def prepare_pools(conn):
     return cache, field_pool, vector_fields, group_fields, known_operators, mix
 
 
-def template_candidate(field_pool, rng, known_operators, cache, vector_fields, group_fields):
+def template_candidate(field_pool, rng, known_operators, cache, vector_fields, group_fields, *, single_dataset=False):
     """One expression from the mined template pool, or None.
 
     None means "a poor corpus" — the caller falls through to the built-ins
     rather than burning the iteration. The first slot is filled from the
     explorer's target pyramid (`target_pool`), so the template lands in the
-    cell the run is targeting.
+    cell the run is targeting. In single-dataset mode the caller supplies
+    only that dataset's matrix fields.
     """
     return template_source.next_expression(
         field_pool,
         rng,
         known_operators,
-        target_fields=template_source.target_pool(cache, get_target_category()),
-        vector_fields=vector_fields,
+        target_fields=field_pool if single_dataset else template_source.target_pool(cache, get_target_category()),
+        vector_fields=() if single_dataset else vector_fields,
         group_fields=group_fields,
     )

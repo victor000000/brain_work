@@ -8,6 +8,7 @@ import logging
 
 from checker.auto_check_arms import resolve_correlations
 from checker.auto_check_corr import CORRELATION_LIMIT
+from checker.auto_check_deferrals import _note_deferral
 from checker.auto_check_quota import defer_for_quota, quota_only
 from core.api import _corr_passes
 from core.log import get_file_logger
@@ -56,6 +57,7 @@ UNDECIDED_OUTCOMES = frozenset(
         "PENDING",
         "CHECK_FAILED",
         "QUOTA_BLOCKED",
+        "CHECK_INCOMPLETE",
     }
 )
 
@@ -132,7 +134,18 @@ def _check_alpha(session, conn, aid, sh, *, check_via_get, check_and_submit):
             store_checks(conn, aid, rows)
             rlog.info("  %s (sh=%.2f): CORRELATION-FAIL %s — not submitted", aid, sh, over)
             return
-        rlog.info("  %s (sh=%.2f): correlation undecided %s — submitting anyway", aid, sh, corr)
+        # Design 2026-11-05 (P0): a correlation arm the platform has not
+        # decided yet is NOT a pass. Submitting here spent a real submission
+        # POST to discover a missing verdict, which the design forbids: an
+        # incomplete preview defers instead, preserving eligibility
+        # (`write_summary=False`) and recording the next observation through
+        # the deferral row. An authoritative native PASS arm is handled above
+        # and never reaches this branch.
+        _note_deferral(conn, aid)
+        store_checks(conn, aid, preview or [], write_summary=False)
+        rlog.info("  %s (sh=%.2f): correlation incompletely decided %s — deferred", aid, sh, corr)
+        log.info("  %s (sh=%.2f): correlation incompletely decided — deferred", aid, sh)
+        return "CHECK_INCOMPLETE"
 
     result = check_and_submit(session, conn, aid)
     rlog.info("  %s (sh=%.2f): %s", aid, sh, result)

@@ -24,6 +24,15 @@ flog = get_file_logger("fields")
 INCLUDE_CATEGORIES = "(" + ", ".join(f"'{c}'" for c in ALLOWED_CATEGORIES) + ")"
 CATEGORY_FILTER = f"AND {scope_sql('category_id')}"
 
+# These native PV datasets provide model outputs, similarity scores,
+# company relationships or industry classifications. Keep their metadata
+# available for historical audits and GROUP partitions.
+MEASUREMENT_FILTER = (
+    "AND COALESCE(dataset_id, '') NOT IN "
+    "('chart_model_alpha', 'chart_return_model', 'continuation_score', 'dl_volume_pred', "
+    "'pattern_scores', 'pv13', 'pv29', 'pv30', 'pv47', 'pv70')"
+)
+
 # Whether a MATRIX field covers enough of the universe to be worth drawing.
 #
 # `coverage >= 0.5` alone is what the pool and the pyramid-target scan both
@@ -186,6 +195,7 @@ def query_vector_fields(conn, region, delay, universe):
         WHERE region=? AND delay=? AND universe=? AND type='VECTOR'
           AND coverage >= 0.3
           {CATEGORY_FILTER}
+          {MEASUREMENT_FILTER}
           {not_label_filter()}
         ORDER BY RANDOM() LIMIT 100
     """,

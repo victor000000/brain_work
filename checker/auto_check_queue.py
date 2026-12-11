@@ -80,11 +80,21 @@ def _select_candidates(conn, limit):
     queue — is now structurally impossible (DuckDB enforces the primary key as
     NOT NULL), but NOT EXISTS is the safer form and costs nothing.
     """
+    has_requests = conn.execute(
+        "SELECT COUNT(*) FROM information_schema.tables WHERE table_name='submission_requests'"
+    ).fetchone()[0]
+    owned = (
+        "EXISTS (SELECT 1 FROM submission_requests r WHERE r.alpha_id = alpha_results.alpha_id "
+        "AND r.state IN ('PENDING', 'VERIFIED'))"
+        if has_requests
+        else "FALSE"
+    )
     rows = conn.execute(
         f"""
         SELECT alpha_results.alpha_id, alpha_results.is_sharpe, alpha_results.template,
                (check_deferrals.alpha_id IS NOT NULL) AS deferred,
-               alpha_results.region, alpha_results.universe, alpha_results.delay
+               alpha_results.region, alpha_results.universe, alpha_results.delay,
+               {owned} AS reconciliation
         FROM alpha_results
         LEFT JOIN check_deferrals ON check_deferrals.alpha_id = alpha_results.alpha_id
         WHERE {build_eligibility_union()}
@@ -107,10 +117,21 @@ def _select_candidates(conn, limit):
         -- Deferred alphas sort last within the LIMIT — and, because the sort
         -- happens before the LIMIT, an undecided top-60 no longer fills the
         -- whole run. It comes back once nothing un-deferred is left.
-        ORDER BY (check_deferrals.alpha_id IS NOT NULL), alpha_results.is_sharpe DESC
-        LIMIT ?
+        QUALIFY ROW_NUMBER() OVER (
+            PARTITION BY reconciliation
+            ORDER BY (check_deferrals.alpha_id IS NOT NULL), alpha_results.is_sharpe DESC, alpha_results.alpha_id
+        ) <= ?
+        ORDER BY reconciliation, (check_deferrals.alpha_id IS NOT NULL),
+                 alpha_results.is_sharpe DESC, alpha_results.alpha_id
     """,
         (*TERMINAL_STATUSES, DEFERRAL_BACKOFF_AFTER, _backoff_cutoff(), limit * RERANK_WINDOW),
     ).fetchall()
 
-    return by_expected_value(rows, limit)
+    # Reserve one early reconciliation when both groups have work. Fill the
+    # rest with fresh checks first, then use spare slots for reconciliation.
+    fresh = [row[:7] for row in rows if not row[7]]
+    owned_rows = [row[:7] for row in rows if row[7]]
+    fresh_limit = limit - 1 if owned_rows and limit > 1 else limit
+    selected = by_expected_value(fresh, fresh_limit)
+    reconciliations = by_expected_value(owned_rows, limit - len(selected))
+    return selected[:1] + reconciliations[:1] + selected[1:] + reconciliations[1:]

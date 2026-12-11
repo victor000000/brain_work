@@ -43,6 +43,7 @@ def test_budget_reset_allows_the_preserved_candidate_to_run(conn, monkeypatch):
     from runner.explore_helpers import generate
 
     submitted = []
+    monkeypatch.setattr(generate, "validate_atom_sources", lambda *args: {"close"})
     monkeypatch.setattr(
         generate,
         "submit_batch",

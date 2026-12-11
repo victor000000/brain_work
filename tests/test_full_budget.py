@@ -83,6 +83,7 @@ def test_a_larger_finite_experiment_stays_pending_when_only_one_credit_fits(conn
 
     monkeypatch.setattr(probe_validation, "target_pools", lambda *args: ({"close", "volume"}, set(), set()))
     monkeypatch.setattr(probe_validation, "load_operator_names", lambda _: {"rank"})
+    monkeypatch.setattr(probe_validation, "validate_atom_datasets", lambda *args: "pv1")
     settings = make_settings("USA", "TOP3000", 1, neutralization="SLOW", decay=5, truncation=0.05)
     large, _ = enqueue_probe(conn, ["rank(close)", "rank(volume)"], settings, ["idea:a", "idea:b"])
     small, _ = enqueue_probe(conn, ["rank(close)"], settings, ["idea:a"])

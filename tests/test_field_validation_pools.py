@@ -6,7 +6,7 @@ import pytest
 
 from core.db import connect
 from core.db.schema_sql import SCHEMA_SQL
-from generator import field_queries_matrix, field_validation_pools
+from generator import field_queries, field_queries_matrix, field_validation_pools
 from generator.field_validation_pools import validation_pools
 from runner.explore_helpers.polish_crosscell import cross_cell_target
 from runner.probe_validation import validate_probe
@@ -91,6 +91,22 @@ def test_complete_validation_keeps_existing_scope_coverage_and_type_rules(conn, 
     assert groups == {"partition"}
 
 
+@pytest.mark.parametrize("dataset", ["chart_return_model", "continuation_score", "pv13", "pv29", "pv30", "pv70"])
+def test_nonmeasurement_dataset_cannot_supply_numeric_inputs(conn, monkeypatch, dataset):
+    monkeypatch.setattr(field_queries, "cached_dead_fields", lambda _conn: set())
+    _field(conn, "close")
+    _field(conn, "actual_trade", kind="VECTOR")
+    _field(conn, "forecast")
+    _field(conn, "forecast_vector", kind="VECTOR")
+    _field(conn, "partition", kind="GROUP")
+    conn.execute("UPDATE data_fields SET dataset_id=? WHERE id LIKE 'forecast%'", (dataset,))
+    conn.execute("UPDATE data_fields SET dataset_id=? WHERE id='partition'", (dataset,))
+
+    assert validation_pools(conn, "USA", "TOP1000", 1) == ({"close"}, {"actual_trade"}, {"partition"})
+    assert field_queries_matrix.query_matrix_fields(conn, "USA", 1, "TOP1000")[0] == {"pv1": ["close"]}
+    assert field_queries.query_vector_fields(conn, "USA", 1, "TOP1000") == ["actual_trade"]
+
+
 def test_probe_and_cross_cell_accept_a_genuine_group_argument(conn):
     _field(conn, "close")
     _field(conn, "partition", kind="GROUP", description="categorical cluster label")
@@ -117,3 +133,83 @@ def test_taxonomy_depth_cannot_enter_numeric_validation_pool(conn, kind):
     assert "taxonomy_depth" not in matrix | vectors
     assert "price_level" in matrix | vectors
     assert "sector_partition" in groups
+
+
+def test_submission_checks_catalog_identity_even_with_native_atom_label(conn):
+    from types import SimpleNamespace
+
+    from runner.submit.flow import _scope_block_reason
+
+    _field(conn, "close")
+    _field(conn, "volume")
+    _field(conn, "vwap")
+    conn.execute("UPDATE data_fields SET dataset_id='pv37' WHERE id='volume'")
+    conn.execute("INSERT INTO operators VALUES ('group_rank')")
+    payload = {
+        "regular": {"code": "group_rank(close / vwap, industry)"},
+        "classifications": [{"id": "DATA_USAGE:SINGLE_DATA_SET"}],
+        "settings": {"region": "USA", "universe": "TOP1000", "delay": 1, "language": "FASTEXPR"},
+    }
+    session = SimpleNamespace(get=lambda *a, **k: SimpleNamespace(status_code=200, json=lambda: payload))
+    assert _scope_block_reason(session, conn, "test") == ""
+    payload["regular"]["code"] = "group_rank(close * volume, industry)"
+    assert _scope_block_reason(session, conn, "test") == "ATOM probe requires one dataset; found: pv1, pv37"
+
+
+def test_explorer_filters_cross_dataset_draws_before_accepting_a_batch(conn, monkeypatch):
+    from generator.random_generator_rounds import collect_valid
+    from runner.explore_helpers import generate
+
+    _field(conn, "close")
+    _field(conn, "volume")
+    _field(conn, "vwap")
+    conn.execute("UPDATE data_fields SET dataset_id='pv37' WHERE id='volume'")
+
+    cross_dataset = "rank(close * volume)"
+    single_dataset = "rank(close / vwap)"
+
+    def draw(c, region, delay, universe, count, *, neutralization, source_problem):
+        return collect_valid(
+            lambda n, templates: [cross_dataset, single_dataset][:n],
+            ({"close", "volume", "vwap"}, {"rank"}, set(), set()),
+            count,
+            {"errors": 0},
+            region,
+            universe,
+            delay,
+            source_problem=source_problem,
+        )
+
+    monkeypatch.setattr(generate, "generate", draw)
+    assert generate._generate_with_target(conn, "USA", 1, "TOP1000", "SLOW", "pv", 1, max_expressions=2) == [
+        single_dataset,
+    ]
+
+
+def test_options_target_refuses_price_only_draw(conn):
+    from runner.explore_helpers.generate import _source_problem
+
+    _field(conn, "close")
+    _field(conn, "option_iv", category="option-option-analytics")
+    assert _source_problem(conn, ["rank(close)"], "FASTEXPR", "USA", "TOP1000", 1, target_category="option")
+    assert _source_problem(conn, ["rank(option_iv)"], "FASTEXPR", "USA", "TOP1000", 1, target_category="option") is None
+
+
+@pytest.mark.parametrize(
+    ("field", "dataset"),
+    [
+        ("pv20_ard_tot_liab_and_shareholder_eqy_1625", "pv20"),
+        ("pv96_acquisition_cp_stat", "pv96"),
+        ("pv96_bbg_dvd_cash_cr_dt", "pv96"),
+    ],
+)
+def test_explorer_rejects_nonmeasurement_fields_labeled_pv(conn, field, dataset):
+    from runner.explore_helpers.generate import _source_problem
+
+    _field(conn, field)
+    conn.execute("UPDATE data_fields SET dataset_id=? WHERE id=?", (dataset, field))
+
+    assert (
+        _source_problem(conn, [f"rank({field})"], "FASTEXPR", "USA", "TOP1000", 1, target_category="pv")
+        == f"out-of-scope numeric inputs: {field}"
+    )

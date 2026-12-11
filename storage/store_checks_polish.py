@@ -67,6 +67,11 @@ NON_CONVERTING_CHECKS = frozenset(
     {"LOW_ROBUST_UNIVERSE_SHARPE.WITH_RATIO", "LOW_ROBUST_UNIVERSE_SHARPE", "CONCENTRATED_WEIGHT"}
 )
 
+# In the November 11 ASI audit, 34 exact-expression families included a
+# Japan-only failure at or below 60% of its limit. No retained variant of
+# those families passed Japan Sharpe. Keep closer misses eligible for polish.
+JAPAN_POLISH_MIN_RATIO = 0.60
+
 
 def _enqueue_polish_candidate(conn, alpha_id, now):
     """Queue a one-failure alpha for a settings-variant re-simulation.
@@ -91,13 +96,12 @@ def _enqueue_polish_candidate(conn, alpha_id, now):
     Excluding an expression that has *retired* too is deliberate: four
     neutralizations that did not convert will not convert on a fifth.
     """
-    failed = {
-        r[0]
-        for r in conn.execute(
-            "SELECT check_name FROM submission_checks WHERE alpha_id = ? AND result = 'FAIL'",
-            (alpha_id,),
-        ).fetchall()
-    }
+    failures = conn.execute(
+        "SELECT check_name, TRY_CAST(actual_val AS DOUBLE), TRY_CAST(limit_val AS DOUBLE) "
+        "FROM submission_checks WHERE alpha_id = ? AND result = 'FAIL'",
+        (alpha_id,),
+    ).fetchall()
+    failed = {name for name, _, _ in failures}
     if failed and failed <= NON_CONVERTING_CHECKS:
         clog.info(
             "%s: only %s failed — no conversion record under polish, not queueing",
@@ -105,6 +109,18 @@ def _enqueue_polish_candidate(conn, alpha_id, now):
             sorted(failed),
         )
         return
+
+    if len(failures) == 1:
+        name, value, limit = failures[0]
+        if (
+            name == "LOW_ASI_JPN_SHARPE"
+            and value is not None
+            and limit is not None
+            and 0 < limit < float("inf")
+            and value <= JAPAN_POLISH_MIN_RATIO * limit
+        ):
+            clog.info("%s: Japan Sharpe %.3f of %.3f is below the settings-polish range", alpha_id, value, limit)
+            return
 
     # `RETURNING` distinguishes a real enqueue from one the guard rejected. The
     # log line below used to fire unconditionally after this statement, so a

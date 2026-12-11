@@ -92,14 +92,14 @@ def test_children_arriving_are_progress(monkeypatch, conn):
 
 
 def test_non_429_error_clears_a_previous_throttle(conn):
-    """A 429 then a 404 must not leave poll_throttled set forever.
+    """A 429 then a 500 must not leave poll_throttled set forever.
 
     The stale-drop path defers whenever state["poll_throttled"] is true, so a
     sticky flag parks every stale batch until the end of the run.
     """
     info = batch_info()
     session = MagicMock()
-    session.get.side_effect = [FakeResponse(429, headers={"Retry-After": "7"}), FakeResponse(404)]
+    session.get.side_effect = [FakeResponse(429, headers={"Retry-After": "7"}), FakeResponse(500)]
 
     assert pb.poll_batch(session, info, conn) is False
     assert info["poll_throttled"] is True

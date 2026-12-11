@@ -51,11 +51,14 @@ def fill_slots(session, state, conn, max_concurrent):
     while len(state["inflight"]) < max_concurrent:
         remaining = budget.get_state().current_remaining()
         tail = remaining is not None and 0 < remaining <= max_concurrent * BATCH_SIZE
-        if tail and state["inflight"]:
-            # BRAIN's remaining headers can omit other in-flight charges.
-            # Drain them, then use single simulations through the final zero.
-            break
         if tail:
+            # The remaining header can omit charges for accepted batches.
+            # Reserve their full expression counts before admitting a single.
+            pending = [batch.get("exprs") for batch in state["inflight"]]
+            if any(not isinstance(exprs, (list, tuple)) or not exprs for exprs in pending):
+                break
+            if sum(len(exprs) for exprs in pending) >= remaining:
+                break
             result = generate_and_submit(session, conn, state["batch_idx"], max_expressions=1)
         else:
             result = generate_and_submit(session, conn, state["batch_idx"])

@@ -53,12 +53,12 @@ def test_a_preview_correlation_failure_is_recorded_without_a_submission(monkeypa
     assert row == ("FAIL",)
 
 
-def test_an_undecided_preview_arm_submits_without_polling(monkeypatch, conn):
+def test_an_undecided_preview_arm_defers_without_polling(monkeypatch, conn):
     """`ERROR`/`PENDING` carries value=None and must never read as a pass.
 
-    It also must not send us to the endpoint: an arm the preview left
-    undecided goes straight to the submit, which is where the platform
-    computes correlation anyway.
+    Design 2026-11-05 (P0): it must also not be converted into a submission
+    POST to discover the verdict. The alpha defers, keeps no summary (so it
+    stays eligible) and is re-observed later.
     """
     _seed(conn, "A1", 3.0)
     monkeypatch.setattr(auto_check, "check_via_get", lambda s, a: _preview_with(("ERROR", None), ("PASS", 0.22)))
@@ -68,7 +68,9 @@ def test_an_undecided_preview_arm_submits_without_polling(monkeypatch, conn):
 
     auto_check.check_new_alphas(None, conn, limit=20)
 
-    assert submitted == ["A1"]
+    assert submitted == [], "an undecided arm must not spend a submission"
+    assert conn.execute("SELECT COUNT(*) FROM alpha_check_summary WHERE alpha_id='A1'").fetchone()[0] == 0
+    assert conn.execute("SELECT attempts FROM check_deferrals WHERE alpha_id='A1'").fetchone() is not None
 
 
 @pytest.mark.parametrize("arm", ["prod", "self"])
