@@ -31,6 +31,7 @@ def test_submitted_alpha_is_not_checked_or_reposted(monkeypatch, conn):
 
 def test_already_submitted_result_is_terminal_success(monkeypatch, conn, allowed_alpha_session):
     _seed(conn, "UNSUBMITTED")
+    monkeypatch.setattr(flow, "_scope_block_reason", lambda *a: "")
     monkeypatch.setattr(flow, "ensure_description", lambda *a: None)
     monkeypatch.setattr(flow, "try_submit", lambda *a: (403, "ALREADY_SUBMITTED"))
 
@@ -42,6 +43,7 @@ def test_already_submitted_result_is_terminal_success(monkeypatch, conn, allowed
 
 def test_verified_submit_records_check_summary(monkeypatch, conn, allowed_alpha_session):
     _seed(conn, "UNSUBMITTED")
+    monkeypatch.setattr(flow, "_scope_block_reason", lambda *a: "")
     monkeypatch.setattr(flow, "ensure_description", lambda *a: None)
     monkeypatch.setattr(flow, "try_submit", lambda *a: (201, None))
     monkeypatch.setattr(flow, "verify_submission", lambda *a: "SUBMITTED")
@@ -53,6 +55,7 @@ def test_verified_submit_records_check_summary(monkeypatch, conn, allowed_alpha_
 
 def test_submitted_status_is_not_downgraded_by_later_rejection(monkeypatch, conn, allowed_alpha_session):
     _seed(conn, "UNSUBMITTED")
+    monkeypatch.setattr(flow, "_scope_block_reason", lambda *a: "")
     monkeypatch.setattr(flow, "ensure_description", lambda *a: None)
     monkeypatch.setattr(flow, "try_submit", lambda *a: (403, "FAIL:1"))
 
@@ -70,6 +73,7 @@ def test_the_fallback_log_line_survives_a_post_with_no_answer(monkeypatch, conn,
     the one line that would have said which path it took next.
     """
     _seed(conn, "UNSUBMITTED")
+    monkeypatch.setattr(flow, "_scope_block_reason", lambda *a: "")
     monkeypatch.setattr(flow, "ensure_description", lambda *a: None)
     monkeypatch.setattr(flow, "try_submit", lambda *a: (None, None))
     monkeypatch.setattr(flow, "fallback_get_check", lambda *a: "CHECK_FAILED")
@@ -102,18 +106,24 @@ def test_unreadable_expression_defers_before_mutation(conn, read_only_submission
     _seed(conn, "UNSUBMITTED")
     read_only_submission.get.side_effect = [detail]
 
-    assert flow.check_and_submit(read_only_submission, conn, "A1") == "CHECK_UNAVAILABLE"
+    # Incomplete native evidence is an undecided outcome: defer, never write.
+    assert flow.check_and_submit(read_only_submission, conn, "A1") == "CHECK_INCOMPLETE"
     assert conn.execute("SELECT attempts FROM check_deferrals WHERE alpha_id='A1'").fetchone() == (1,)
     assert conn.execute("SELECT COUNT(*) FROM alpha_check_summary WHERE alpha_id='A1'").fetchone() == (0,)
     assert not needs_reconciliation(conn, "A1")
 
 
 @pytest.mark.parametrize("http_status", [403, 429])
-def test_retry_revalidates_scope_after_rejection(conn, read_only_submission, http_status):
+def test_retry_revalidates_scope_after_rejection(conn, read_only_submission, http_status, monkeypatch):
     _seed(conn, "UNSUBMITTED")
     begin_request(conn, "A1")
     record_response(conn, "A1", http_status)
-    read_only_submission.get.return_value.json.return_value = {"regular": {"code": "rank(pv87_eps_forward)"}}
+    read_only_submission.get.return_value.json.return_value = {
+        "regular": {"code": "rank(pv87_eps_forward)"},
+        "classifications": [{"id": "DATA_USAGE:SINGLE_DATA_SET"}],
+        "settings": {"region": "USA", "universe": "TOP1000", "delay": 1, "language": "FASTEXPR"},
+    }
+    monkeypatch.setattr(flow, "validate_atom_sources", lambda *args: {"pv87_eps_forward"})
 
     assert flow.check_and_submit(read_only_submission, conn, "A1") == "SCOPE_BLOCKED"
     read_only_submission.get.assert_called_once()

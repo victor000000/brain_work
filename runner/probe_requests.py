@@ -8,6 +8,7 @@ from pathlib import Path
 
 from core.log import get_file_logger
 from core.log_config import LOG_DIR
+from runner.probe_bindings import reject_reserved_bindings
 from runner.probe_queue_store import enqueue_probe, utc_now
 from runner.probe_validation import validate_probe
 
@@ -62,7 +63,13 @@ def request_probe_plan(plan_path, inbox=None):
     if path.stat().st_size > MAX_PLAN_BYTES:
         raise ValueError("probe request exceeds 2 MiB")
     raw = path.read_bytes()
-    _batches(raw)
+    for batch in _batches(raw):
+        settings = batch.get("settings")
+        expressions = batch.get("expressions")
+        if isinstance(settings, dict) and settings.get("language") == "FASTEXPR" and isinstance(expressions, list):
+            for expression in expressions:
+                if isinstance(expression, str):
+                    reject_reserved_bindings(expression)
     digest = hashlib.sha256(raw).hexdigest()
     request = _directory(inbox) / f"{digest}.plan.json"
     if request.exists():

@@ -18,6 +18,7 @@ from core.log import get_file_logger
 from generator.diversity_weights import load_diversity_weights
 from generator.field_picker import load_all_fields
 from generator.field_picker_matrix import pick_matrix
+from generator.field_picker_matrix.target import get_target_category
 from generator.random_generator_build import _make_2field_expression, _make_3field, _make_4field, _make_5field
 from generator.random_generator_pools import prepare_pools, template_candidate
 from generator.random_generator_rounds import GENERATION_ROUNDS, collect_valid  # noqa: F401
@@ -33,7 +34,7 @@ glog = get_file_logger("generator")
 _RNG = random.Random(os.environ.get("BRAIN_RNG_SEED") or None)
 
 
-def generate_expressions(conn, region, delay, universe, count, neutralization=None):
+def generate_expressions(conn, region, delay, universe, count, neutralization=None, *, source_problem=None):
     """Generate expressions with dynamic operator-coverage weighting.
 
     `neutralization` is pre-picked by the explorer so the cell key
@@ -58,6 +59,11 @@ def generate_expressions(conn, region, delay, universe, count, neutralization=No
 
     cell_context = (region, universe, delay, neutralization) if neutralization is not None else None
     cache, field_pool, vector_fields, group_fields, known_operators, mix = prepare_pools(conn)
+    template_fields = field_pool
+    if source_problem is not None and (target := get_target_category()):
+        datasets = cache.datasets_by_category.get(target, ())
+        if datasets:
+            template_fields = cache.matrix_by_dataset[_RNG.choice(datasets)]
     stats = {"errors": 0}
 
     def batch(n: int, allow_templates: bool = True) -> list[str]:
@@ -74,7 +80,15 @@ def generate_expressions(conn, region, delay, universe, count, neutralization=No
             try:
                 expr = None
                 if mix and allow_templates and _RNG.random() < mix:
-                    expr = template_candidate(field_pool, _RNG, known_operators, cache, vector_fields, group_fields)
+                    expr = template_candidate(
+                        template_fields,
+                        _RNG,
+                        known_operators,
+                        cache,
+                        vector_fields,
+                        group_fields,
+                        single_dataset=template_fields is not field_pool,
+                    )
                     # A poor corpus returns None; fall through to the built-ins
                     # rather than burning the iteration.
                 if not expr:
@@ -100,4 +114,4 @@ def generate_expressions(conn, region, delay, universe, count, neutralization=No
         return out
 
     pools = (field_pool, known_operators, vector_fields, group_fields)
-    return collect_valid(batch, pools, count, stats, region, universe, delay)
+    return collect_valid(batch, pools, count, stats, region, universe, delay, source_problem=source_problem)

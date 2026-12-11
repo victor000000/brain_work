@@ -28,10 +28,19 @@ import time
 from pathlib import Path
 from typing import Any
 
-CODEX_EXE = os.environ.get(
-    "DSH_CODEX_EXE",
-    r"C:\Users\victo\AppData\Local\Programs\OpenAI\Codex\bin\codex.exe",
-)
+
+def _find_codex_exe() -> str:
+    explicit = os.environ.get("DSH_CODEX_EXE")
+    if explicit and Path(explicit).is_file():
+        return explicit
+    versioned = Path(r"C:\Users\victo\AppData\Local\OpenAI\Codex\bin")
+    candidates = [path for path in versioned.glob(r"*\codex.exe") if path.is_file()]
+    if candidates:
+        return str(max(candidates, key=lambda path: path.stat().st_mtime))
+    return r"C:\Users\victo\AppData\Local\Programs\OpenAI\Codex\bin\codex.exe"
+
+
+CODEX_EXE = _find_codex_exe()
 DEFAULT_CWD = os.environ.get("DSH_GMAIL_CWD", os.environ.get("TEMP", r"C:\Windows\Temp"))
 READ_ONLY_TOOLS = frozenset(
     {
@@ -103,21 +112,25 @@ class CodexGmail:
             self.thread_id = started["result"]["thread"]["id"]
         except (KeyError, TypeError) as exc:
             raise ConnectorError(f"app-server thread/start failed: {started}") from exc
-        status = self._request(
-            "mcpServerStatus/list",
-            {"threadId": self.thread_id, "detail": "toolsAndAuthOnly", "serverName": "codex_apps"},
-        )
-        servers = (status.get("result") or {}).get("data") or []
-        if not servers or servers[0].get("name") != "codex_apps":
-            raise ConnectorError("codex_apps MCP server is not available; is Codex logged in?")
-        if not self._server_has_gmail(servers[0]):
+        # A full inventory also initializes the lazy codex_apps MCP client.
+        # Without this warm-up the first tool call can time out during MCP
+        # startup even though the server is configured and authenticated.
+        servers: list[dict[str, Any]] = []
+        for attempt in range(2):
             status = self._request(
                 "mcpServerStatus/list",
                 {"threadId": self.thread_id, "detail": "full", "serverName": "codex_apps"},
+                timeout=120.0,
             )
             servers = (status.get("result") or {}).get("data") or []
-            if not servers or not self._server_has_gmail(servers[0]):
-                raise ConnectorError("Gmail connector tools are not exposed by codex_apps")
+            if servers and servers[0].get("name") == "codex_apps" and self._server_has_gmail(servers[0]):
+                break
+            if attempt == 0:
+                time.sleep(5)
+        if not servers or servers[0].get("name") != "codex_apps":
+            raise ConnectorError("codex_apps MCP server is not available; is Codex logged in?")
+        if not self._server_has_gmail(servers[0]):
+            raise ConnectorError("Gmail connector tools are not exposed by codex_apps")
 
     @staticmethod
     def _server_has_gmail(server: dict[str, Any]) -> bool:

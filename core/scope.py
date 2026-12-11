@@ -142,11 +142,53 @@ def expression_leaves(expr: str):
 # Python's \b treats '_' as a word character. Field names use underscores
 # between semantic tokens, so explicit alphanumeric boundaries are needed.
 _MEANING_CATEGORY = (
+    ("other", re.compile(r"^(?:takeover_event_flag|pv20_score_1966)$")),
+    ("classifier", re.compile(r"^pv37_(?:exchange_country|geographic_region)_di$")),
+    ("classifier", re.compile(r"^pv37_drai_decile(?:_within_(?:country|sector))?(?:_di)?$")),
+    # AMR TOP600 Delay 1 catalog. Dates, codes and event labels remain
+    # reference data even when published as numeric PV series or vectors.
+    (
+        "reference_data",
+        re.compile(
+            r"^(?:opt6_divfreq|pv96_(?:"
+            r"(?:bbg|eq)_dvd_cash_(?:cpd|cr_dt|pyt_dvd_pc|qerf_pc|td_jda_pc|ycnrc_dvd_pc)"
+            r"|acquisition_(?:c_flag|cpat|pmoc_bb_di_pc|status|ycnrc_pc)"
+            r"|bbg_companyid_bbidcompanymap|mun_pmoc_bb_di_pc|figi_map|fmap|ticketmap"
+            r"|ddt|dpd|drd|dtl|dvd_cash_status|edef|edtl|esd|qerf_dvd(?:_yqe)?"
+            r"|stock_splt_cindicator|td_xe_dvd|ycnrc_dvd))$"
+        ),
+    ),
+    ("other", re.compile(r"^pv96_acquisition_cp_stat$")),
+    ("reference_data", re.compile(r"^pv173_(?:ranks|zscores)atlas_unit_name$")),
+    ("news", re.compile(r"^pv87_.*_(?:event_sentiment_score|group_css|topic_nip)(?:_|$)")),
+    ("risk", re.compile(r"^opt6_beta(?:1m|1y)$")),
+    ("risk", re.compile(r"^(?:idiosyncratic_return_fraction|pv47_(?:d1_|(?:v21_)?for_statssimple_only_)?spret)$")),
+    (
+        "analyst",
+        re.compile(
+            r"^(?:ibes_(?:pre|gps)_group\d+_signal_\d+"
+            r"|pv20_(?:(?:bps|bt|ebi|ebt|ent|eps|gps|nav|net|opr|pre|ps|roe|sal)_?)?indicator_"
+            r"(?:[a-z]|\d+)_feature\d+(?:_\d+)?)$"
+        ),
+    ),
+    ("model", re.compile(r"^opr_(?:[a-z]|\d+)_feature\d+_predictor$")),
+    (
+        "execution_cost_model",
+        re.compile(
+            r"^(?:(?:average_spread|asian_market|korean_market|global_group_order|group_buy|group_order|group_sell)_slippage"
+            r"|group_slippage_estimate|alternative_slippage_\d+(?:_\d+)?"
+            r"|aggregated_slippage_metric|slippage_(?:at_spread_\d+(?:_\d+)?|commission_(?:\d{4}|estimate)|estimate_\w+)"
+            r"|transaction_cost_(?:estimate|maximum|median|percentile_\d+))$"
+        ),
+    ),
     ("analyst", re.compile(r"(consensus|estimate|guidance|analyst|(?<![a-z0-9])eps(?![a-z0-9])|target_price)")),
+    ("currency", re.compile(r"(?:^|_)fx_conversion(?:_|$)")),
+    ("fundamental", re.compile(r"^(?:pv37_intfv_all_ilti|pv20_ard_tot_liab_and_shareholder_eqy_1625)$")),
+    ("fundamental", re.compile(r"(?:^|_)fundamental_entry_dt$")),
     (
         "fundamental",
         re.compile(
-            r"(revenue|ebitda|(?<![a-z0-9])(?:ebit|ebt|assets)(?![a-z0-9])|net_income|liabilities|book_value|cash_flow|equity_|_equity\b)"
+            r"(revenue|ebitda|(?<![a-z0-9])(?:ebit|ebt|assets)(?![a-z0-9])|net_income|liabilities|book_value|cash_flow|equity_|_equity\b|_capital_inv(?:_|$))"
         ),
     ),
 )
@@ -170,6 +212,11 @@ def classify_leaf(leaf: str):
         if rx.match(leaf):
             return name
     return None
+
+
+def known_out_of_scope_fields(fields):
+    """Identify confirmed semantic exclusions among resolved numeric inputs."""
+    return sorted(field for field in fields if (category := classify_leaf(field)) and out_of_scope(category))
 
 
 def validate_expression(expr, resolver=None):

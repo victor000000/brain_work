@@ -20,6 +20,7 @@ def signal(data, store):
 
 @pytest.fixture
 def db(monkeypatch):
+    monkeypatch.setattr(probe_validation, "validate_atom_datasets", lambda *a: "pv1")
     monkeypatch.setattr(probe_validation, "target_pools", lambda *a: ({"returns"}, set(), {"industry"}))
     monkeypatch.setattr(
         probe_validation, "load_operator_names", lambda *a: pytest.fail("Python used FASTEXPR operator parser")

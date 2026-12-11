@@ -37,7 +37,7 @@ def conn():
         rows.append((f"opt_{i}", "option8", "option", "USA", 1, "TOP3000", "MATRIX", 0.8, 0.8, 5))
     # A second, smaller pv dataset.
     for i in range(20):
-        rows.append((f"pv_small_{i}", "pv13", "pv", "USA", 1, "TOP3000", "MATRIX", 0.7, 0.7, 3))
+        rows.append((f"pv_small_{i}", "pv37", "pv", "USA", 1, "TOP3000", "MATRIX", 0.7, 0.7, 3))
     c.executemany("INSERT INTO data_fields VALUES (?,?,?,?,?,?,?,?,?,?,NULL)", rows)
     c.commit()
     return c
@@ -48,14 +48,14 @@ def test_small_datasets_are_not_starved(conn):
 
     by_dataset, _ = query_matrix_fields(conn, "USA", 1, "TOP3000")
     assert "option8" in by_dataset, "option dataset crowded out by the global limit"
-    assert "pv13" in by_dataset
+    assert "pv37" in by_dataset
 
 
 def test_every_dataset_contributes_fields(conn):
     from generator.field_queries_matrix import query_matrix_fields
 
     by_dataset, _ = query_matrix_fields(conn, "USA", 1, "TOP3000")
-    assert set(by_dataset) == {"pv1", "option8", "pv13"}
+    assert set(by_dataset) == {"pv1", "option8", "pv37"}
     for ds, fields in by_dataset.items():
         assert fields, f"{ds} contributed no fields"
 

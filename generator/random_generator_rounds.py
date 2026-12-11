@@ -36,12 +36,13 @@ def _remember(expr: str) -> None:
     _recent_set.add(expr)
 
 
-def collect_valid(batch, pools, count: int, stats: dict, region, universe, delay) -> list[str]:
+def collect_valid(batch, pools, count: int, stats: dict, region, universe, delay, *, source_problem=None) -> list[str]:
     """Draw, validate and dedupe up to `count` expressions for one cell.
 
     `batch(n, allow_templates)` returns raw candidates; `pools` is
     `(field_pool, known_operators, vector_fields, group_fields)`, the same
     contract the mined-pool path applies at fill time.
+    The optional source check runs before a candidate is accepted.
 
     A round that produces nothing sets `allow_templates` False for the rest of
     the passes, so a broken template path cannot starve the batch.
@@ -87,6 +88,8 @@ def collect_valid(batch, pools, count: int, stats: dict, region, universe, delay
             # back `Incompatible unit ... expected "Unit[Group:1]"` — a
             # simulation spent for nothing (observed live 2026-10-06).
             problem = filled_expression_problem(expr, field_pool, known_operators, vector_fields, group_fields)
+            if problem is None and source_problem is not None:
+                problem = source_problem(expr)
             if problem is not None:
                 dropped += 1
                 glog.warning("Dropped invalid generated expression (%s): %s", problem, expr[:120])

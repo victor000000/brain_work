@@ -1,4 +1,4 @@
-"""Static preflight for explicit, stateless MATRIX-field Python experiments.
+"""Static preflight for explicit MATRIX-field Python experiments.
 
 Does not execute source or certify SDK behavior. This bounded pilot grammar
 requires direct data.field access so field provenance can be checked without
@@ -6,6 +6,61 @@ evaluating arbitrary Python. It is not a security sandbox.
 """
 
 import ast
+
+
+def _store_names(node):
+    """Read bounded typed-store syntax without evaluating NumPy or source code.
+
+    The native Python guide documents instrument/free axes and dtype-matched
+    fill values. Untyped stores and computed declarations stay outside this
+    grammar. Static validation does not certify remote persistence or sizing.
+    """
+    if not isinstance(node, ast.List) or len(node.elts) > 8:
+        raise ValueError("store must be a bounded list of typed declarations")
+    names = set()
+    for item in node.elts:
+        if not isinstance(item, ast.Dict) or len(item.keys) != 3:
+            raise ValueError("nonempty stores require typed name/dims/extend declarations")
+        try:
+            keys = [ast.literal_eval(key) for key in item.keys]
+        except (ValueError, TypeError) as error:
+            raise ValueError("store keys must be literals") from error
+        if any(not isinstance(key, str) for key in keys) or set(keys) != {"name", "dims", "extend"}:
+            raise ValueError("store requires exactly name/dims/extend")
+        values = dict(zip(keys, item.values, strict=True))
+        try:
+            name = ast.literal_eval(values["name"])
+            dims = ast.literal_eval(values["dims"])
+        except (ValueError, TypeError) as error:
+            raise ValueError("store name and dims must be literals") from error
+        if not isinstance(name, str) or not name.isidentifier() or name.startswith("_") or name in names:
+            raise ValueError("store names must be unique public identifiers")
+        if dims not in ("x", "i", "xi"):
+            raise ValueError("store supports x, i or xi axes")
+        fill = values["extend"]
+        if not (
+            isinstance(fill, ast.Call)
+            and isinstance(fill.func, ast.Attribute)
+            and isinstance(fill.func.value, ast.Name)
+            and fill.func.value.id == "np"
+            and fill.func.attr in {"float32", "float64", "int32", "int64"}
+            and len(fill.args) == 1
+            and not fill.keywords
+        ):
+            raise ValueError("store extend requires an explicit supported NumPy scalar")
+        value = fill.args[0]
+        zero = isinstance(value, ast.Constant) and type(value.value) in (int, float) and value.value == 0
+        nan = (
+            isinstance(value, ast.Attribute)
+            and isinstance(value.value, ast.Name)
+            and value.value.id == "np"
+            and value.attr == "nan"
+            and fill.func.attr.startswith("float")
+        )
+        if not (zero or nan):
+            raise ValueError("store extend must be typed zero or floating NaN")
+        names.add(name)
+    return names
 
 
 def python_source_identity(source):
@@ -57,14 +112,14 @@ def validate_python_source(source, matrix_fields):
         raise ValueError("entrypoint must have only the alpha decorator")
     decorator = entry.decorator_list[0]
     if not isinstance(decorator, ast.Call) or not isinstance(decorator.func, ast.Name) or decorator.func.id != "alpha":
-        raise ValueError("entrypoint requires literal @alpha(data=[...], store=[])")
+        raise ValueError("entrypoint requires literal @alpha(data=[...], store=[...])")
     if decorator.args or len(decorator.keywords) != 2 or {k.arg for k in decorator.keywords} != {"data", "store"}:
         raise ValueError("alpha requires exactly data and store keywords")
     try:
-        values = {k.arg: ast.literal_eval(k.value) for k in decorator.keywords}
+        declarations = {k.arg: k.value for k in decorator.keywords}
+        fields = ast.literal_eval(declarations["data"])
     except (ValueError, TypeError) as error:
         raise ValueError("alpha declarations must be literals") from error
-    fields = values["data"]
     if (
         not isinstance(fields, list)
         or not fields
@@ -73,8 +128,7 @@ def validate_python_source(source, matrix_fields):
         or not set(fields) <= set(matrix_fields)
     ):
         raise ValueError("Python data must be unique scoped MATRIX value fields")
-    if values["store"] != []:
-        raise ValueError("pilot Python probes must be stateless")
+    store_names = _store_names(declarations["store"])
     args = entry.args
     if (
         args.posonlyargs
@@ -86,6 +140,7 @@ def validate_python_source(source, matrix_fields):
         raise ValueError("entrypoint parameters must be data, store")
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     used = set()
+    used_store = set()
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)) and parents.get(node) is not tree:
             raise ValueError("nested imports are not supported")
@@ -96,6 +151,15 @@ def validate_python_source(source, matrix_fields):
             if not isinstance(parent.ctx, ast.Load):
                 raise ValueError("data fields are read-only")
             used.add(parent.attr)
+        if isinstance(node, ast.Name) and node.id == "store":
+            parent = parents.get(node)
+            if not isinstance(parent, ast.Attribute) or parent.value is not node or not isinstance(node.ctx, ast.Load):
+                raise ValueError("store access must be explicit store.name without aliasing")
+            if parent.attr not in store_names or not isinstance(parent.ctx, (ast.Load, ast.Store)):
+                raise ValueError("store access must match a declared persistent variable")
+            used_store.add(parent.attr)
     if not used <= set(fields) | {"universe"} or not set(fields) <= used:
         raise ValueError("declared fields must be used and all data accesses declared")
+    if used_store != store_names:
+        raise ValueError("declared store variables must be used")
     return tuple(fields)

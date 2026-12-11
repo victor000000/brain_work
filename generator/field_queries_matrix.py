@@ -15,7 +15,13 @@ within each dataset guarantees every one is represented.
 
 from core.log import get_file_logger
 from generator.field_dead import cached_dead_fields
-from generator.field_queries import CATEGORY_FILTER, COVERAGE_OK, identifier_filter, not_label_filter
+from generator.field_queries import (
+    CATEGORY_FILTER,
+    COVERAGE_OK,
+    MEASUREMENT_FILTER,
+    identifier_filter,
+    not_label_filter,
+)
 
 flog = get_file_logger("fields")
 
@@ -49,6 +55,7 @@ def query_matrix_fields(conn, region, delay, universe):
               AND {identifier_filter()}
               {not_label_filter()}
               {CATEGORY_FILTER}
+              {MEASUREMENT_FILTER}
         )
         WHERE rn <= {PER_DATASET_LIMIT}
     """,

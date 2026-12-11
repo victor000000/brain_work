@@ -7,6 +7,7 @@ on the batch and report whether the poll is finished, never raising.
 
 import time
 
+from core import reconciliation
 from core.log import get_file_logger
 from runner.http_retry import parse_retry_after
 
@@ -38,6 +39,30 @@ def _note_not_200(info, resp, age):
         info["settings"]["region"],
         info["settings"]["universe"],
     )
+
+    # Design 2026-11-05 (P1): a 404 means the platform no longer knows this
+    # handle, so no amount of polling will ever produce an outcome. Retain the
+    # owner durably and stop paying poll traffic for it. This is NOT a
+    # cancellation on a clock: the owner stays recorded (and visible) until
+    # evidence resolves it, and the failure is reported to the incident breaker
+    # rather than silently counted as a success.
+    if resp.status_code == 404:
+        info["failed"] = True
+        info["needs_reconciliation"] = True
+        reconciliation.add(
+            {
+                "key": "{}:{}".format(info.get("pid") or "batch", info["idx"]),
+                "batch_idx": info["idx"],
+                "parent": info.get("pid"),
+                "region": info["settings"]["region"],
+                "universe": info["settings"]["universe"],
+                "reason": reconciliation.REASON_GONE,
+                "age_sec": round(age),
+            }
+        )
+        plog.warning("B%d: handle gone (404) - retained for reconciliation, polling stopped", info["idx"])
+        return True
+
     return False
 
 
@@ -49,6 +74,7 @@ def _still_running(info, resp, data, age):
         return False
     info["retry_after"] = min(retry, MAX_RETRY_AFTER_SEC)
     info.pop("poll_throttled", None)
+    info.pop("error_strikes", None)
     progress = (data.get("progress") or 0) * 100
     # Remember forward motion for the stale-drop decision: a batch still
     # climbing is working, however old it is.

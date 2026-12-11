@@ -6,7 +6,13 @@ rules here without sampling, for cross-cell polish and explicit probe payloads.
 """
 
 from generator.field_dead import cached_dead_fields
-from generator.field_queries import CATEGORY_FILTER, COVERAGE_OK, identifier_filter, not_label_filter
+from generator.field_queries import (
+    CATEGORY_FILTER,
+    COVERAGE_OK,
+    MEASUREMENT_FILTER,
+    identifier_filter,
+    not_label_filter,
+)
 
 
 def validation_pools(conn, region, universe, delay):
@@ -16,10 +22,12 @@ def validation_pools(conn, region, universe, delay):
         SELECT id, type FROM data_fields
         WHERE region=? AND universe=? AND delay=? {CATEGORY_FILTER}
           AND (
-            (type='MATRIX' AND {COVERAGE_OK} AND date_coverage>=0.5
-              AND {identifier_filter()} {not_label_filter()})
-            OR (type='VECTOR' AND coverage>=0.3 {not_label_filter()})
-            OR type='GROUP'
+            type='GROUP' OR (
+                ((type='MATRIX' AND {COVERAGE_OK} AND date_coverage>=0.5 AND {identifier_filter()})
+                  OR (type='VECTOR' AND coverage>=0.3))
+                {not_label_filter()}
+                {MEASUREMENT_FILTER}
+            )
           )
         """,
         (region, universe, delay),

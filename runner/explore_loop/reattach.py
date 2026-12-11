@@ -10,6 +10,7 @@ The scan itself (query + row decoding) lives in `reattach_scan`; this module is
 the startup entry point and re-exports the scan pieces it was split from.
 """
 
+import os
 import time
 
 from runner.explore_loop.constants import elog
@@ -22,8 +23,7 @@ from runner.explore_loop.reattach_scan import (  # noqa: F401
     query_orphan_rows,
 )
 
-# Only consider parents submitted within this window; anything older is a
-# long-dead orphan and must not be re-polled forever.
+# Default window for parents without a durable probe receipt.
 REATTACH_MAX_AGE_SEC = 6 * 3600
 
 # How many orphans one startup will re-attach. Deliberately NOT `max_concurrent`:
@@ -40,20 +40,25 @@ REATTACH_MAX_AGE_SEC = 6 * 3600
 REATTACH_MAX_BATCHES = 64
 
 
-def find_orphan_batches(conn, limit, max_age_sec=REATTACH_MAX_AGE_SEC, now=None):
+def find_orphan_batches(conn, limit, max_age_sec=REATTACH_MAX_AGE_SEC, now=None, *, known_live_parents=()):
     """Return re-attachable batch dicts for orphaned parent simulations.
 
     A parent qualifies when it is still SUBMITTED, has not stored a single-sim
-    alpha, and was submitted inside the staleness window. Partially fetched
-    multi-sim batches remain recoverable. Most recent first, capped at `limit`.
+    alpha, and has a durable probe receipt, falls within the generic recovery
+    window, or was explicitly verified live. Parents held for reconciliation
+    are excluded. Verified parents get priority within the same cap.
     """
     now = time.time() if now is None else now
-    return build_batches(query_orphan_rows(conn, limit, max_age_sec, now), now)
+    return build_batches(query_orphan_rows(conn, limit, max_age_sec, now, known_live_parents), now)
 
 
 def reattach_orphans(conn, limit=REATTACH_MAX_BATCHES, max_age_sec=REATTACH_MAX_AGE_SEC, now=None):
     """Find + log orphaned batches for startup re-attachment."""
-    batches = find_orphan_batches(conn, limit, max_age_sec=max_age_sec, now=now)
+    known_live_parents = tuple(dict.fromkeys(os.environ.get("BRAIN_REATTACH_PARENTS", "").split()))
+    batches = find_orphan_batches(conn, limit, max_age_sec=max_age_sec, now=now, known_live_parents=known_live_parents)
+    unrecovered = set(known_live_parents).difference(b["pid"] for b in batches)
+    if unrecovered:
+        elog.warning("Explicit recovery handles not reattached: %s", ", ".join(sorted(unrecovered)))
     if len(batches) >= limit:
         # Never silent again: at the cap, the batches that did not fit are
         # running untracked and their results are lost.

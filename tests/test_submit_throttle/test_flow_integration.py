@@ -27,6 +27,7 @@ def test_throttled_alpha_recorded_in_throttle_state(monkeypatch, conn, allowed_a
     from runner.submit import flow
 
     flow._reset_throttle_state()
+    monkeypatch.setattr(flow, "_scope_block_reason", lambda *a: "")
     monkeypatch.setattr(flow, "ensure_description", lambda *a, **k: None)
     monkeypatch.setattr(flow, "try_submit", lambda *a, **k: (429, None))
     monkeypatch.setattr(flow, "verify_submission", lambda *a, **k: "SUBMITTED")
@@ -47,6 +48,7 @@ def test_held_alpha_queued_when_cooldown_active(monkeypatch, conn):
     for i in range(flow.THROTTLE_THRESHOLD):
         flow.record_throttle(cell, now=now + i * 0.1)
 
+    monkeypatch.setattr(flow, "_scope_block_reason", lambda *a: "")
     monkeypatch.setattr(flow, "ensure_description", lambda *a, **k: None)
     monkeypatch.setattr(
         flow,

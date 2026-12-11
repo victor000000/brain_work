@@ -4,12 +4,14 @@ import math
 
 from core.constraints import ALLOWED_NEUT_BY_REGION, MAX_TRADE_POSITION_CONFLICT, NO_MAX_POSITION_REGIONS
 from core.regions import REGION_CONFIGS
+from core.scope import known_out_of_scope_fields
 from generator.field_validation_pools import validation_pools as target_pools
 from generator.operator_count import operator_count
 from generator.template_fill import filled_expression_problem
 from generator.template_fill_tokens import GROUP_NAMES, _value_tokens
 from generator.validate import load_operator_names, parse_error
 from runner.probe_bindings import validation_expressions
+from runner.probe_dataset_scope import validate_atom_datasets
 from runner.python_probe_source import validate_python_source
 
 
@@ -54,14 +56,29 @@ def validate_probe(conn, expressions, settings, template_tags):
         raise ValueError("invalid probe truncation")
     if not 0 <= truncation <= 1:
         raise ValueError("invalid probe truncation")
-    matrix, vectors, groups = target_pools(conn, region, universe, delay)
     if language == "PYTHON":
         if len(expressions) != 1:
             raise ValueError("Python pilot probes require one source per owner")
         if type(settings.get("lookback")) is not int or not 0 <= settings["lookback"] <= 1024:
             raise ValueError("Python probes require lookback between 0 and 1024")
-        validate_python_source(expressions[0], matrix - groups - GROUP_NAMES)
-        return
+    fields = validate_atom_sources(conn, expressions, language, region, universe, delay)
+    blocked = known_out_of_scope_fields(fields)
+    if blocked:
+        raise ValueError("out-of-scope numeric inputs: " + ", ".join(blocked))
+
+
+def validate_atom_sources(conn, expressions, language, region, universe, delay):
+    """Verify source roles and exact-cell ATOM identity, independent of simulation settings."""
+    matrix, vectors, groups = target_pools(conn, region, universe, delay)
+    numeric_fields = set()
+    if language == "PYTHON":
+        for expression in expressions:
+            fields = validate_python_source(expression, matrix - groups - GROUP_NAMES)
+            validate_atom_datasets(conn, fields, region, universe, delay)
+            numeric_fields.update(fields)
+        return numeric_fields
+    if language != "FASTEXPR":
+        raise ValueError("ATOM source language is unsupported")
     operators = load_operator_names(conn)
     for expression in expressions:
         problem = parse_error(expression, operators)
@@ -77,3 +94,8 @@ def validate_probe(conn, expressions, settings, template_tags):
                 raise ValueError(problem)
         if not (_value_tokens(expanded[-1]) & (matrix | vectors)) - groups - GROUP_NAMES:
             raise ValueError("probe must reference at least one scoped data field")
+        fields = set().union(*(_value_tokens(value) for value in expanded)) & (matrix | vectors)
+        fields -= groups | GROUP_NAMES
+        validate_atom_datasets(conn, fields, region, universe, delay)
+        numeric_fields.update(fields)
+    return numeric_fields
