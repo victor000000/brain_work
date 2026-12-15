@@ -12,6 +12,7 @@ import logging
 
 from core.api_retry import post_simulation
 from core.budget import update_from_headers
+from runner.explorer_scope import configured_pyramids, routed_categories
 from runner.submit_batch_log import log_batch_settings
 from runner.submit_store import (  # noqa: F401
     API_BASE,
@@ -38,6 +39,23 @@ log = logging.getLogger("brain")
 
 def submit_batch(session, expressions, settings, batch_idx, conn, *, on_definitely_unsubmitted=None):
     """Submit expressions as multi-sim batch. Returns batch info or None."""
+    pyramids = configured_pyramids()
+    if pyramids is not None:
+        try:
+            categories = routed_categories(conn, expressions, settings, pyramids)
+        except ValueError as error:
+            log.warning("B%d: simulation withheld before POST: %s", batch_idx, error)
+            if on_definitely_unsubmitted is not None:
+                on_definitely_unsubmitted()
+            return None
+        log.info(
+            "B%d: simulation scope verified %s/d%d categories=%s expressions=%d",
+            batch_idx,
+            settings["region"],
+            settings["delay"],
+            ",".join(sorted(categories)),
+            len(expressions),
+        )
     # Build payload -- array for multi-sim, single object for 1
     items = [{"type": "REGULAR", "settings": settings, "regular": e} for e in expressions]
     payload = items[0] if len(items) == 1 else items

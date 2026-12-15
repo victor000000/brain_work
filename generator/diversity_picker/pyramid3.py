@@ -128,7 +128,7 @@ def _weighted_choice(eligible):
     return eligible[-1]
 
 
-def pyramid3_weighted_pick(conn, configs):
+def pyramid3_weighted_pick(conn, configs, allowed_pyramids=None):
     """Pick a (region, universe, delay, target_category) tuple.
 
       1. Selects a target pyramid (region, delay, category) weighted by
@@ -138,14 +138,16 @@ def pyramid3_weighted_pick(conn, configs):
          weighted by per-universe yield_posterior.
       3. Returns ((region, universe, delay), category).
 
-    Falls back to weighted_pick_config + the pv pyramid when pyramid_targets
-    is empty or no eligible (region, delay, category) row maps to the supplied
-    configs. Always-on per design — no env var gating.
+    With a campaign restriction, only permitted pyramids with field coverage
+    may be drawn, including those without a current score. The unrestricted
+    picker falls back to a weighted config and the pv pyramid.
     """
     if not configs:
         return None, None
-    eligible = _eligible_rows(conn, configs)
+    eligible = _eligible_rows(conn, configs, allowed_pyramids)
     if not eligible:
+        if allowed_pyramids is not None:
+            return None, None
         return weighted_pick_config(configs), FALLBACK_CATEGORY
 
     _stage_modifier._conn = conn

@@ -128,6 +128,9 @@ def _do_check_and_submit(session, conn, alpha_id):
 API_BASE = "https://api.worldquantbrain.com"
 
 
+_ADMISSIBLE_DATA_USAGE = {"DATA_USAGE:SINGLE_DATA_SET", "DATA_USAGE:UNDERUTILIZED"}
+
+
 def _scope_block_reason(session, conn, alpha_id):
     """Return an empty string on admission, or None if native evidence is incomplete."""
     try:
@@ -155,7 +158,8 @@ def _scope_block_reason(session, conn, alpha_id):
     data_usage = {entry["id"] for entry in classifications if entry["id"].startswith("DATA_USAGE:")}
     if not data_usage:
         return None
-    if data_usage != {"DATA_USAGE:SINGLE_DATA_SET"}:
+    # UNDERUTILIZED alongside SINGLE_DATA_SET is admissible (user decision, 2026-12-14).
+    if "DATA_USAGE:SINGLE_DATA_SET" not in data_usage or data_usage - _ADMISSIBLE_DATA_USAGE:
         return "native data usage is outside ATOM scope"
     settings = payload.get("settings")
     if not isinstance(settings, dict):

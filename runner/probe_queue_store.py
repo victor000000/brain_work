@@ -4,6 +4,7 @@ import hashlib
 import json
 import time
 
+from runner.explorer_scope import can_route
 from runner.probe_validation import validate_probe
 from runner.python_probe_source import python_source_identity
 
@@ -74,7 +75,7 @@ def reconcile_claimed_probes(conn):
             set_probe_state(conn, probe_id, "UNCERTAIN", error="interrupted claim without a stored acceptance")
 
 
-def claim_next_probe(conn, max_expressions=10, *, probe_id=None):
+def claim_next_probe(conn, max_expressions=10, *, probe_id=None, allowed_pyramids=None):
     """Reserve a ready batch, prioritizing untouched work over elapsed retries.
 
     The loop's concurrent-limit sleep can exceed a rejected probe's delay.
@@ -89,22 +90,32 @@ def claim_next_probe(conn, max_expressions=10, *, probe_id=None):
     if not exists or exists[0] != 1:
         return None
     reconcile_claimed_probes(conn)
-    row = conn.execute(
+    limit = " LIMIT 1" if allowed_pyramids is None else ""
+    rows = conn.execute(
         "SELECT probe_id, expressions, settings, template_tags FROM probe_batches "
         "WHERE state='PENDING' AND retry_at<=? AND (? IS NULL OR probe_id=?) "
         "AND COALESCE(json_array_length(TRY_CAST(expressions AS JSON)),0)<=? "
-        "ORDER BY retry_at, created_at, probe_id LIMIT 1",
+        "ORDER BY retry_at, created_at, probe_id" + limit,
         (time.time(), probe_id, probe_id, max_expressions),
-    ).fetchone()
-    if row is None:
+    ).fetchall()
+    for row in rows:
+        if allowed_pyramids is None:
+            break
+        try:
+            sources, destination = json.loads(row[1]), json.loads(row[2])
+        except (TypeError, ValueError):
+            continue
+        if can_route(conn, sources, destination, allowed_pyramids):
+            break
+    else:
         return None
-    probe_id, expressions, settings, tags = row
+    owner, expressions, settings, tags = row
     updated = conn.execute(
         "UPDATE probe_batches SET state='CLAIMED', claimed_at=? "
         "WHERE probe_id=? AND state='PENDING' RETURNING probe_id",
-        (utc_now(), probe_id),
+        (utc_now(), owner),
     ).fetchall()
     conn.commit()
     if not updated:
         return None
-    return {"probe_id": probe_id, "expressions": expressions, "settings": settings, "template_tags": tags}
+    return {"probe_id": owner, "expressions": expressions, "settings": settings, "template_tags": tags}

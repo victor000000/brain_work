@@ -11,6 +11,7 @@ from generator.interface import generate
 from runner.explore_helpers import polish
 from runner.explore_helpers._constants import BATCH_SIZE, elog
 from runner.explore_helpers.polish_claim import release_unsubmitted_claim
+from runner.explorer_scope import configured_pyramids, field_categories
 from runner.probe_queue import submit_queued_probe
 from runner.probe_validation import validate_atom_sources
 from runner.settings_factory import make_settings, pick_neutralization
@@ -28,13 +29,10 @@ def _source_problem(conn, expressions, language, region, universe, delay, *, tar
     if blocked:
         return "out-of-scope numeric inputs: " + ", ".join(blocked)
     if target_category:
-        placeholders = ",".join("?" for _ in fields)
-        rows = conn.execute(
-            "SELECT DISTINCT category_id FROM data_fields WHERE region=? AND universe=? AND delay=? "
-            f"AND type IN ('MATRIX','VECTOR') AND id IN ({placeholders})",
-            (region, universe, delay, *sorted(fields)),
-        ).fetchall()
-        categories = {category.split("-", 1)[0] if category else None for (category,) in rows}
+        try:
+            categories = field_categories(conn, fields, region, universe, delay)
+        except ValueError as error:
+            return str(error)
         if categories != {target_category}:
             return f"numeric dataset does not match {target_category} target"
     return None
@@ -94,7 +92,8 @@ def generate_and_submit(session, conn, batch_idx, *, max_expressions=BATCH_SIZE)
     if capacity <= 0:
         return "BUDGET"
 
-    handled, result = submit_queued_probe(session, conn, batch_idx, max_expressions=capacity)
+    pyramids = configured_pyramids()
+    handled, result = submit_queued_probe(session, conn, batch_idx, max_expressions=capacity, allowed_pyramids=pyramids)
     if handled:
         return result
 
@@ -105,10 +104,7 @@ def generate_and_submit(session, conn, batch_idx, *, max_expressions=BATCH_SIZE)
     # just falls through to normal generation.
     plan = None
     if polish.should_polish(batch_idx):
-        if capacity < polish.POLISH_MAX_EXPRS:
-            plan = polish.take_batch(conn, _rng, batch_idx, max_expressions=capacity)
-        else:
-            plan = polish.take_batch(conn, _rng, batch_idx)
+        plan = polish.take_batch(conn, _rng, batch_idx, max_expressions=capacity, allowed_pyramids=pyramids)
     if plan:
         try:
             settings = plan.get("preserved_settings") or make_settings(
@@ -144,7 +140,7 @@ def generate_and_submit(session, conn, batch_idx, *, max_expressions=BATCH_SIZE)
         elog.warning("B%d: polish scope blocked: %s", batch_idx, problem)
         release_unsubmitted_claim(conn, plan, definitely_unsubmitted=True)
 
-    config, target_category = pyramid3_weighted_pick(conn, REGION_CONFIGS)
+    config, target_category = pyramid3_weighted_pick(conn, REGION_CONFIGS, pyramids)
     if config is None:
         return None
     region, universe, delay = config

@@ -10,6 +10,7 @@ from generator.weighted_selection import record_expr_template
 from runner.explore_helpers.polish_cell import pick_cell
 from runner.explore_helpers.polish_language import preserve_python_batch
 from runner.explore_helpers.polish_weights import outcome_weights
+from runner.explorer_scope import can_route
 
 plog = get_file_logger("submit")
 
@@ -81,7 +82,27 @@ def _original_settings(conn, alpha_ids):
     return {(d, t) for d, t in rows if d is not None and t is not None}
 
 
-def take_batch(conn, rng=None, batch_idx=None, *, max_expressions=None):
+def _routable_candidates(conn, rows, limit, rng, batch_idx, pyramids):
+    """Find a permitted destination before charging any refinement attempt."""
+    while rows:
+        home, cands = pick_cell(conn, rows, limit, rng, None)
+        home, cands, settings = preserve_python_batch(conn, home, cands)
+        destination = home
+        if settings is None:
+            destination, cands = pick_cell(conn, cands, limit, rng, batch_idx)
+        if pyramids is None:
+            return destination, cands, settings
+        for region, universe, delay in dict.fromkeys((destination, home)):
+            cell = settings or {"language": "FASTEXPR", "region": region, "universe": universe, "delay": delay}
+            eligible = [c for c in cands if can_route(conn, [c[1]], cell, pyramids)]
+            if eligible:
+                return (region, universe, delay), eligible, settings
+        skipped = {c[0] for c in cands}
+        rows = [r for r in rows if r[0] not in skipped]
+    return None
+
+
+def take_batch(conn, rng=None, batch_idx=None, *, max_expressions=None, allowed_pyramids=None):
     """Claim one cell's worth of near-miss candidates, or None.
 
     Returns a dict with the expressions, their cell, the variant neutralization
@@ -130,10 +151,10 @@ def take_batch(conn, rng=None, batch_idx=None, *, max_expressions=None):
     if limit <= 0:
         return None
     # Resolve language before the FASTEXPR cross-cell parser sees the source.
-    (region, universe, delay), cands = pick_cell(conn, rows, limit, rng, None)
-    (region, universe, delay), cands, preserved_settings = preserve_python_batch(conn, (region, universe, delay), cands)
-    if preserved_settings is None:
-        (region, universe, delay), cands = pick_cell(conn, cands, limit, rng, batch_idx)
+    selection = _routable_candidates(conn, rows, limit, rng, batch_idx, allowed_pyramids)
+    if selection is None:
+        return None
+    (region, universe, delay), cands, preserved_settings = selection
 
     # The whole batch runs under one set of settings, so the variant has to be
     # new for every candidate in it, not just the first: one any of them has

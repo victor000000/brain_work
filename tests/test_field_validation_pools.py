@@ -156,6 +156,31 @@ def test_submission_checks_catalog_identity_even_with_native_atom_label(conn):
     assert _scope_block_reason(session, conn, "test") == "ATOM probe requires one dataset; found: pv1, pv37"
 
 
+def test_submission_admits_underutilized_only_alongside_single_data_set(conn):
+    from types import SimpleNamespace
+
+    from runner.submit.flow import _scope_block_reason
+
+    _field(conn, "close")
+    _field(conn, "vwap")
+    conn.execute("INSERT INTO operators VALUES ('group_rank')")
+    payload = {
+        "regular": {"code": "group_rank(close / vwap, industry)"},
+        "settings": {"region": "USA", "universe": "TOP1000", "delay": 1, "language": "FASTEXPR"},
+    }
+    session = SimpleNamespace(get=lambda *a, **k: SimpleNamespace(status_code=200, json=lambda: payload))
+    blocked = "native data usage is outside ATOM scope"
+
+    def usage(*ids):
+        payload["classifications"] = [{"id": i} for i in ids]
+        return _scope_block_reason(session, conn, "test")
+
+    assert usage("DATA_USAGE:SINGLE_DATA_SET", "DATA_USAGE:UNDERUTILIZED") == ""
+    assert usage("DATA_USAGE:UNDERUTILIZED") == blocked
+    assert usage("DATA_USAGE:SINGLE_DATA_SET", "DATA_USAGE:MULTI_DATA_SET") == blocked
+    assert usage("DATA_USAGE:SINGLE_DATA_SET", "DATA_USAGE:UNDERUTILIZED", "DATA_USAGE:OTHER") == blocked
+
+
 def test_explorer_filters_cross_dataset_draws_before_accepting_a_batch(conn, monkeypatch):
     from generator.random_generator_rounds import collect_valid
     from runner.explore_helpers import generate
