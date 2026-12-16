@@ -11,7 +11,8 @@ import time  # noqa: F401 - tests patch flow.time to freeze the cooldown clock
 
 from checker.auto_check_deferrals import _note_deferral
 from core.log import get_file_logger
-from core.scope import dispatch_block_reason, validate_expression
+from core.scope import known_out_of_scope_fields
+from runner.probe_validation import validate_atom_sources
 from runner.submit.held import DRAIN_PER_PASS, drain_held_queue  # noqa: F401
 from runner.submit.outcome import update_alpha_status
 from runner.submit.throttle import (  # noqa: F401
@@ -49,7 +50,7 @@ def _do_check_and_submit(session, conn, alpha_id):
 
     if needs_reconciliation(conn, alpha_id):
         clog.info("%s: reconciling existing submission request with GET only", alpha_id)
-        result = verify_submission(session, conn, alpha_id)
+        result = verify_submission(session, conn, alpha_id, reconciling=True)
         if result == "SUBMITTED":
             mark_verified(conn, alpha_id)
         return result
@@ -60,10 +61,6 @@ def _do_check_and_submit(session, conn, alpha_id):
         clog.info("HELD: %s (cell %s in cooldown)", alpha_id, cell)
         return "HELD"
 
-    # Step 1: Patch description (REQUIRED by BRAIN)
-    ensure_description(session, alpha_id, conn)
-
-    # Step 2: Try submit directly — let platform decide (regular + power pool).
     # Refuse to re-POST an alpha the platform has left undecided
     # `MAX_SUBMIT_ROUNDS` times. Both undecided paths write that count — a 403
     # carrying ERROR/PENDING and a `201` that never sets `dateSubmitted` — so
@@ -79,9 +76,21 @@ def _do_check_and_submit(session, conn, alpha_id):
         _note_deferral(conn, alpha_id)
         clog.warning("%s: %d undecided submit rounds — cooling down, not re-POSTing", alpha_id, rounds)
         return "CHECK_UNAVAILABLE_GIVEUP"
+    reason = _scope_block_reason(session, conn, alpha_id)
+    if reason is None:
+        _note_deferral(conn, alpha_id)
+        return "CHECK_INCOMPLETE"
+    if reason:
+        clog.warning("scope-blocked %s: %s", alpha_id, reason)
+        store_checks(conn, alpha_id, [{"name": "SCOPE_COMPLIANCE", "result": "FAIL", "value": None, "limit": None}])
+        return "SCOPE_BLOCKED"
+
+    # Step 1: Patch description (REQUIRED by BRAIN)
+    ensure_description(session, alpha_id, conn)
+
     if not begin_request(conn, alpha_id):
         # Another owner may have claimed it since the initial read.
-        result = verify_submission(session, conn, alpha_id)
+        result = verify_submission(session, conn, alpha_id, reconciling=True)
         if result == "SUBMITTED":
             mark_verified(conn, alpha_id)
         return result
@@ -119,21 +128,20 @@ def _do_check_and_submit(session, conn, alpha_id):
 API_BASE = "https://api.worldquantbrain.com"
 
 
-def _scope_verdict(session, alpha_id):
-    """Resolve this alpha's expression and validate its numeric leaves.
+_ADMISSIBLE_DATA_USAGE = {"DATA_USAGE:SINGLE_DATA_SET", "DATA_USAGE:UNDERUTILIZED"}
 
-    Returns the `core.scope.validate_expression` verdict, or None when the
-    expression cannot be read (in which case the guard abstains rather than
-    inventing a failure).
-    """
+
+def _scope_block_reason(session, conn, alpha_id):
+    """Return an empty string on admission, or None if native evidence is incomplete."""
     try:
         resp = session.get(f"{API_BASE}/alphas/{alpha_id}", timeout=60)
+        if resp.status_code != 200:
+            clog.warning("scope detail unavailable for %s: HTTP %s", alpha_id, resp.status_code)
+            return None
         payload = resp.json()
     except Exception as e:
         clog.debug("scope guard could not read %s: %s", alpha_id, e)
         return None
-    # Type-strict: a test double or an unexpected payload must make the guard
-    # ABSTAIN, never fabricate a verdict out of a mock repr.
     if not isinstance(payload, dict):
         return None
     regular = payload.get("regular")
@@ -142,7 +150,31 @@ def _scope_verdict(session, alpha_id):
     code = regular.get("code")
     if not isinstance(code, str) or not code.strip():
         return None
-    return validate_expression(code)
+    classifications = payload.get("classifications")
+    if not isinstance(classifications, list) or not all(
+        isinstance(entry, dict) and isinstance(entry.get("id"), str) for entry in classifications
+    ):
+        return None
+    data_usage = {entry["id"] for entry in classifications if entry["id"].startswith("DATA_USAGE:")}
+    if not data_usage:
+        return None
+    # UNDERUTILIZED alongside SINGLE_DATA_SET is admissible (user decision, 2026-12-14).
+    if "DATA_USAGE:SINGLE_DATA_SET" not in data_usage or data_usage - _ADMISSIBLE_DATA_USAGE:
+        return "native data usage is outside ATOM scope"
+    settings = payload.get("settings")
+    if not isinstance(settings, dict):
+        return None
+    region, universe, delay, language = (settings.get(k) for k in ("region", "universe", "delay", "language"))
+    if not all(isinstance(value, str) and value for value in (region, universe)) or type(delay) is not int:
+        return None
+    if language not in ("FASTEXPR", "PYTHON"):
+        return None
+    try:
+        fields = validate_atom_sources(conn, [code], language, region, universe, delay)
+    except ValueError as error:
+        return str(error)
+    blocked = known_out_of_scope_fields(fields)
+    return "out-of-scope numeric inputs: " + ", ".join(blocked) if blocked else ""
 
 
 def check_and_submit(session, conn, alpha_id):
@@ -152,26 +184,6 @@ def check_and_submit(session, conn, alpha_id):
         # Terminal: never re-POST an already-submitted alpha.
         clog.info("check_and_submit skip: %s already SUBMITTED", alpha_id)
         return "SUBMITTED"
-
-    # Design 2026-11-05 (P0-1): semantic input validation before submission.
-    # A risk/model/partition leaf, or an unresolvable one, must never reach the
-    # POST. The refusal is recorded as a visible check row (and a summary, so
-    # the selector stops re-picking it) rather than deleting or hiding anything.
-    #
-    # An alpha already carrying a submission request is in an UNCERTAIN state:
-    # the only correct action there is reconciliation, and re-reading the
-    # expression would add a network round trip without changing the decision.
-    owned = False
-    try:
-        owned = conn.execute("SELECT COUNT(*) FROM submission_requests WHERE alpha_id=?", (alpha_id,)).fetchone()[0] > 0
-    except Exception:
-        owned = False
-    verdict = None if owned else _scope_verdict(session, alpha_id)
-    reason = dispatch_block_reason(verdict) if verdict else None
-    if reason:
-        clog.warning("scope-blocked %s: %s", alpha_id, reason)
-        store_checks(conn, alpha_id, [{"name": "SCOPE_COMPLIANCE", "result": "FAIL", "value": None, "limit": None}])
-        return "SCOPE_BLOCKED"
 
     result = _do_check_and_submit(session, conn, alpha_id)
     update_alpha_status(conn, alpha_id, result)

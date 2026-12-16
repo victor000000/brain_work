@@ -20,7 +20,7 @@ def test_drop_stale_defers_while_throttled(conn):
 
 
 def test_throttle_clears_without_cancelling_unresolved_parent(conn):
-    """A 429 then a 404 must not keep state["poll_throttled"] set forever:
+    """A 429 then a 500 must not keep state["poll_throttled"] set forever:
     Slow-job handling retains the unresolved parent after throttling clears."""
     parent_row(conn)
     batch = stale_batch()
@@ -28,8 +28,8 @@ def test_throttle_clears_without_cancelling_unresolved_parent(conn):
     session = MagicMock()
     session.get.side_effect = [
         FakeResponse(429, headers={"Retry-After": "7"}),
-        FakeResponse(404),
-        FakeResponse(404),
+        FakeResponse(500),
+        FakeResponse(500),
     ]
     session.delete.return_value = FakeResponse(204)
 

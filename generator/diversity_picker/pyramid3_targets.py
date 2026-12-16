@@ -46,11 +46,11 @@ def _available_categories(conn, configs):
     for region, universe, delay, category in rows:
         key = (region, universe, delay)
         if category and key in available:
-            available[key].add(category)
+            available[key].add(category.split("-", 1)[0])
     return available
 
 
-def _eligible_rows(conn, configs):
+def _eligible_rows(conn, configs, allowed_pyramids=None):
     """Target rows the field pool can satisfy, each with its configs.
 
     Returns (pyramid_targets row, [configs that can satisfy it]) pairs: a row
@@ -74,9 +74,12 @@ def _eligible_rows(conn, configs):
         ).fetchall()
     except DBError as err:
         dlog.warning("pyramid3: dated targets unavailable (%s); use untargeted fallback", err)
-        return []
-    if not rows:
-        return []
+        rows = []
+    if allowed_pyramids is not None:
+        # A missing quarterly score is neutral. Only configured pyramids with
+        # confirmed field availability can enter the campaign's weighted draw.
+        scores = {tuple(row[:3]): row[3] for row in rows}
+        rows = [(*cell, scores.get(cell, 0.0)) for cell in sorted(allowed_pyramids)]
     config_by_rd: dict = {}
     for r, u, d in configs:
         config_by_rd.setdefault((r, d), []).append((r, u, d))
@@ -85,11 +88,13 @@ def _eligible_rows(conn, configs):
         return []
 
     available = _available_categories(conn, configs)
+    if available is None and allowed_pyramids is not None:
+        return []
     eligible = []
     for row in rows:
         candidates = config_by_rd[(row[0], row[1])]
         if available is not None:
-            candidates = [cfg for cfg in candidates if row[2] in available.get(cfg, ())]
+            candidates = [cfg for cfg in candidates if row[2].split("-", 1)[0] in available.get(cfg, ())]
         if candidates:
             eligible.append((row, candidates))
     return eligible

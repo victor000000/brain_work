@@ -3,10 +3,12 @@
 import time
 from unittest.mock import MagicMock
 
+from core import reconciliation
 from runner import poll_batch as pb
 from runner.explore_loop.reattach import (
     REATTACH_MAX_AGE_SEC,
     find_orphan_batches,
+    reattach_orphans,
 )
 from storage.store_sim import store_sim
 from tests.test_runner_fixes.helpers import FakeResponse, batch_settings
@@ -87,6 +89,44 @@ def test_stale_and_terminal_parents_excluded(conn):
     parent(conn, "DONE", 2, ts(now), status="COMPLETE")
 
     assert find_orphan_batches(conn, limit=8, now=now) == []
+
+
+def test_older_durable_probe_recovers_its_original_parent(conn):
+    now = time.time()
+    parent(conn, "PROBE", 1, ts(now - 25 * 3600))
+    parent(conn, "ORDINARY", 2, ts(now - 25 * 3600))
+    conn.execute(
+        "INSERT INTO probe_batches (probe_id, expressions, settings, template_tags, state, parent_id, created_at) "
+        "VALUES ('probe', '[]', '{}', '[]', 'SUBMITTED', 'PROBE', ?)",
+        (ts(now - 25 * 3600),),
+    )
+
+    assert [b["pid"] for b in find_orphan_batches(conn, limit=8, now=now)] == ["PROBE"]
+
+
+def test_explicit_live_handle_recovers_only_matching_old_parent(conn, monkeypatch):
+    now = time.time()
+    old = ts(now - REATTACH_MAX_AGE_SEC - 60)
+    parent(conn, "VERIFIED", 1, old)
+    parent(conn, "UNVERIFIED", 2, old)
+    parent(conn, "DONE", 3, old, status="COMPLETE")
+    parent(conn, "RECENT", 4, ts(now))
+    monkeypatch.setenv("BRAIN_REATTACH_PARENTS", "VERIFIED DONE VERIFIED")
+
+    batches = reattach_orphans(conn, limit=2, now=now)
+    assert [batch["pid"] for batch in batches] == ["VERIFIED", "RECENT"]
+    assert [batch["pid"] for batch in reattach_orphans(conn, limit=1, now=now)] == ["VERIFIED"]
+
+
+def test_parents_in_reconciliation_do_not_consume_recovery_slots(conn):
+    now = time.time()
+    parent(conn, "LIVE", 1, ts(now - 60))
+    for index, reason in enumerate((reconciliation.REASON_GONE, reconciliation.REASON_UNREADABLE), start=2):
+        parent_id = f"HELD{index}"
+        parent(conn, parent_id, index, ts(now))
+        reconciliation.add({"key": f"{parent_id}:{index}", "parent": parent_id, "reason": reason})
+
+    assert [b["pid"] for b in find_orphan_batches(conn, limit=1, now=now)] == ["LIVE"]
 
 
 def test_newest_first_and_limit(conn):

@@ -17,6 +17,7 @@ from tests.test_api_retry_helpers import FakeResponse, FakeSession, clean_budget
 @pytest.fixture(autouse=True)
 def _no_sleep(monkeypatch):
     monkeypatch.setattr(api_retry.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(generate, "validate_atom_sources", lambda *args: {"close"})
 
 
 def _candidate(conn):
@@ -35,6 +36,21 @@ def _candidate(conn):
 
 def _claim(conn):
     return conn.execute("SELECT attempts, tried FROM polish_candidates WHERE alpha_id='A1'").fetchone()
+
+
+def test_scope_rejection_refunds_claim_before_post(conn, monkeypatch):
+    _candidate(conn)
+    before = _claim(conn)
+
+    def reject(*args):
+        raise ValueError("ATOM probe requires one dataset")
+
+    monkeypatch.setattr(generate, "validate_atom_sources", reject)
+    monkeypatch.setattr(generate, "pyramid3_weighted_pick", lambda *args: (None, None))
+    session = FakeSession([])
+    assert generate.generate_and_submit(session, conn, 2) is None
+    assert not session.calls
+    assert _claim(conn) == before
 
 
 def test_python_refinement_preserves_language_lookback_and_other_settings(conn, monkeypatch):

@@ -13,11 +13,11 @@ from runner.submit_batch import submit_batch
 plog = get_file_logger("submit")
 
 
-def submit_queued_probe(session, conn, batch_idx, *, max_expressions=10, probe_id=None):
+def submit_queued_probe(session, conn, batch_idx, *, max_expressions=10, probe_id=None, allowed_pyramids=None):
     """Return (handled, normal submit result), preserving the explorer contract."""
     if budget.is_exhausted():
         return True, "BUDGET"
-    plan = claim_next_probe(conn, max_expressions=max_expressions, probe_id=probe_id)
+    plan = claim_next_probe(conn, max_expressions=max_expressions, probe_id=probe_id, allowed_pyramids=allowed_pyramids)
     if plan is None:
         return False, None
     probe_id = plan["probe_id"]

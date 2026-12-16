@@ -6,7 +6,26 @@ from generator.template_fill_tokens import GROUP_NAMES, KEYWORDS
 
 _TOKEN = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_][A-Za-z0-9_]*|;""")
 _ASSIGN = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)(.+)$", re.S)
+# BRAIN rejected these names when a FASTEXPR assigned to them.
+BRAIN_RESERVED_BINDINGS = frozenset({"cash", "shares"})
 MAX_EXPANDED_LENGTH = 200_000
+
+
+def _statements(expression):
+    start = 0
+    for match in _TOKEN.finditer(expression):
+        if match.group() == ";":
+            yield expression[start : match.start()].strip()
+            start = match.end()
+    yield expression[start:].strip()
+
+
+def reject_reserved_bindings(expression):
+    """Check platform-reserved assignments without field metadata."""
+    for part in _statements(expression):
+        match = _ASSIGN.fullmatch(part)
+        if match and match[1] in BRAIN_RESERVED_BINDINGS:
+            raise ValueError(f"BRAIN reserves the variable name {match[1]!r}")
 
 
 def validation_expressions(expression, reserved):
@@ -16,18 +35,13 @@ def validation_expressions(expression, reserved):
     out-of-scope fields and type misuse even in intermediate calculations.
     Quoted literals are preserved. The submitted text is left untouched.
     """
-    cuts = [m.start() for m in _TOKEN.finditer(expression) if m.group() == ";"]
-    if not cuts:
+    parts = list(_statements(expression))
+    if len(parts) == 1:
         return [expression]
-    parts, start = [], 0
-    for end in cuts:
-        parts.append(expression[start:end].strip())
-        start = end + 1
-    parts.append(expression[start:].strip())
     if not all(parts):
         raise ValueError("probe bindings require assignments followed by one output expression")
     bindings, references, expanded = {}, {}, []
-    forbidden = set(reserved) | KEYWORDS | GROUP_NAMES
+    forbidden = set(reserved) | KEYWORDS | GROUP_NAMES | BRAIN_RESERVED_BINDINGS
 
     def expand(text):
         used = set()

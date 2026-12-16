@@ -1,6 +1,7 @@
 """Finite probes use real submission bookkeeping and survive interrupted POSTs."""
 
 import json
+import time
 
 import pytest
 
@@ -11,15 +12,17 @@ from generator.weighted_selection import peek_expr_template
 from runner import probe_queue, probe_validation
 from runner.explore_helpers.generate import generate_and_submit
 from runner.explore_loop.fill import fill_slots
-from runner.explore_loop.state import _initial_state
+from runner.explore_loop.state import _initial_state, recover_reattached
 from runner.probe_queue_store import claim_next_probe, enqueue_probe
 from runner.settings_factory import make_settings
 from tests.test_api_retry_helpers import FakeResponse, FakeSession, clean_budget  # noqa: F401
+from tests.test_runner_fixes.test_reattach_helpers import parent, ts
 
 
 @pytest.fixture(autouse=True)
 def _offline_pools(monkeypatch):
     monkeypatch.setattr(api_retry.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(probe_validation, "validate_atom_datasets", lambda *a: "pv1")
     monkeypatch.setattr(probe_validation, "target_pools", lambda *args: ({"close", "volume"}, set(), set()))
     monkeypatch.setattr(probe_validation, "load_operator_names", lambda _conn: {"rank", "ts_zscore"})
 
@@ -277,6 +280,65 @@ def test_fill_loop_applies_the_same_concurrent_slot_limit_to_probes(conn):
     fill_slots(session, state, conn, max_concurrent=2)
     assert len(state["inflight"]) == len(session.calls) == 2
     assert conn.execute("SELECT COUNT(*) FROM probe_batches WHERE state='PENDING'").fetchone() == (1,)
+
+
+def test_quota_tail_admits_a_queued_probe_after_reattaching_two_old_parents(conn, monkeypatch):
+    old = ts(time.time() - 12 * 3600)
+    for index, handle in enumerate(("OLDASI", "OLDGLB"), start=1):
+        parent(conn, handle, index, old, exprs=tuple(f"rank(close)+{n}" for n in range(9)))
+    monkeypatch.setenv("BRAIN_REATTACH_PARENTS", "OLDASI OLDGLB")
+    first = _enqueue(conn)
+    second = _enqueue(conn, "rank(volume)")
+    conn.execute(
+        "UPDATE probe_batches SET created_at=? WHERE probe_id=?",
+        (ts(time.time() - 60), first),
+    )
+    budget.get_state().note_remaining(19)
+    session = FakeSession([_accepted("NEW", **{"X-Ratelimit-Remaining": "19"})])
+    state = _initial_state()
+    recover_reattached(state, conn)
+
+    fill_slots(session, state, conn, max_concurrent=8)
+    fill_slots(session, state, conn, max_concurrent=8)
+
+    assert {batch["pid"] for batch in state["inflight"]} == {"OLDASI", "OLDGLB", "NEW"}
+    assert len(session.calls) == 1
+    assert _state(conn, first) == ("SUBMITTED", "NEW")
+    assert _state(conn, second) == ("PENDING", None)
+
+
+def test_provider_reset_releases_probe_while_old_parent_remains_live(conn, monkeypatch):
+    now = time.time()
+    clock = [now]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    parent(conn, "OLD", 1, ts(now - 3600), exprs=tuple(f"rank(close)+{n}" for n in range(8)))
+    probe_id = _enqueue(conn, "rank(volume)")
+    budget.get_state().note_remaining(5, reset_seconds=60)
+    session = FakeSession(
+        [
+            _accepted(
+                "NEW",
+                **{
+                    "X-Ratelimit-Remaining": "4999",
+                    "X-Ratelimit-Reset": "86400",
+                },
+            )
+        ]
+    )
+    state = _initial_state()
+    recover_reattached(state, conn)
+
+    clock[0] = now + 59
+    fill_slots(session, state, conn, max_concurrent=2)
+    assert session.calls == []
+    assert _state(conn, probe_id) == ("PENDING", None)
+
+    clock[0] = now + 60
+    fill_slots(session, state, conn, max_concurrent=2)
+    assert len(session.calls) == 1
+    assert [batch["pid"] for batch in state["inflight"]] == ["OLD", "NEW"]
+    assert _state(conn, probe_id) == ("SUBMITTED", "NEW")
+    assert budget.get_state().current_remaining() == 4999
 
 
 def test_accepted_zero_budget_probe_stays_inflight_and_parks_next_probe(conn):

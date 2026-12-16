@@ -81,7 +81,14 @@ def test_a_deferred_alpha_goes_to_the_back_of_the_queue(monkeypatch, conn):
     _seed(conn, "SECOND", 8.0)
     seen = []
 
-    monkeypatch.setattr(auto_check, "check_via_get", lambda s, a: [{"name": "X", "result": "PASS"}])
+    monkeypatch.setattr(
+        auto_check,
+        "check_via_get",
+        lambda s, a: [
+            {"name": "PROD_CORRELATION", "result": "PASS", "value": 0.2},
+            {"name": "SELF_CORRELATION", "result": "PASS", "value": 0.2},
+        ],
+    )
     monkeypatch.setattr(auto_check, "check_and_submit", lambda s, c, aid: seen.append(aid) or "CHECK_UNAVAILABLE")
 
     # A previous run hit the submission cap on TOP.
@@ -104,6 +111,14 @@ def test_an_undecided_outcome_keeps_the_deferral(monkeypatch, conn):
     """
     _seed(conn, "TOP", 9.0)
     _defer(conn, "TOP", 2, _stamp())
+    monkeypatch.setattr(
+        auto_check,
+        "check_via_get",
+        lambda s, a: [
+            {"name": "PROD_CORRELATION", "result": "PASS", "value": 0.2},
+            {"name": "SELF_CORRELATION", "result": "PASS", "value": 0.2},
+        ],
+    )
     monkeypatch.setattr(auto_check, "check_and_submit", lambda session, c, aid: "CHECK_UNAVAILABLE_GIVEUP")
 
     auto_check.check_new_alphas(None, conn, limit=20)
@@ -122,6 +137,14 @@ def test_reaching_the_submit_clears_the_deferral(monkeypatch, conn):
     conn.commit()
     assert conn.execute("SELECT COUNT(*) FROM check_deferrals").fetchone()[0] == 2
 
+    monkeypatch.setattr(
+        auto_check,
+        "check_via_get",
+        lambda s, a: [
+            {"name": "PROD_CORRELATION", "result": "PASS", "value": 0.2},
+            {"name": "SELF_CORRELATION", "result": "PASS", "value": 0.2},
+        ],
+    )
     monkeypatch.setattr(auto_check, "check_and_submit", lambda session, c, aid: "FAIL:1")
     auto_check.check_new_alphas(None, conn, limit=20)
 
@@ -159,3 +182,35 @@ def test_undecided_submit_rounds_back_off_in_the_real_queue(monkeypatch, conn):
 
     assert [aid for aid, _ in auto_check._select_candidates(conn, 10)] == ["FRESH"]
     assert conn.execute("SELECT COUNT(*) FROM alpha_check_summary WHERE alpha_id='BLOCKED'").fetchone() == (0,)
+
+
+def test_undecided_correlation_defers_without_submitting(monkeypatch, conn):
+    """Design 2026-11-05 (P0): an undecided correlation arm must NOT be
+    turned into a submission POST just to discover the verdict.
+
+    The alpha keeps no summary (stays eligible), records a deferral for the
+    next observation, and spends nothing.
+    """
+    _seed(conn, "TOP", 9.0)
+    calls = []
+
+    monkeypatch.setattr(
+        auto_check,
+        "check_via_get",
+        lambda s, a: [{"name": "PROD_CORRELATION", "result": "PENDING"}],
+    )
+    monkeypatch.setattr(
+        auto_check,
+        "check_and_submit",
+        lambda s, c, aid: calls.append(aid) or "SUBMITTED",
+    )
+
+    auto_check.check_new_alphas(None, conn, limit=20)
+
+    assert calls == [], "an undecided correlation must not spend a submission"
+    assert conn.execute("SELECT COUNT(*) FROM alpha_check_summary WHERE alpha_id=?", ("TOP",)).fetchone()[0] == 0, (
+        "an incomplete preview must not retire the alpha"
+    )
+    row = conn.execute("SELECT attempts FROM check_deferrals WHERE alpha_id=?", ("TOP",)).fetchone()
+    assert row is not None, "the incomplete preview must record a deferral"
+    assert row[0] == 1

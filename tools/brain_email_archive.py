@@ -14,6 +14,7 @@ import base64
 import contextlib
 import hashlib
 import json
+import os
 import re
 import sys
 from collections import Counter, defaultdict
@@ -23,6 +24,7 @@ from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from brain_gmail_connector import CodexGmail
@@ -153,6 +155,9 @@ METHODOLOGY_SUBJECT_TAGS = (
     "为什么ai",
     "vf",
     "提交总结",
+    "power pool",
+    "brain tips",
+    "别再乱做因子",
 )
 FOOTER_MARKERS = (
     "You are receiving this notification",
@@ -399,7 +404,12 @@ def prune_today_non_research() -> list[str]:
 
 
 def gmail_url(message_id: str) -> str:
-    return f"https://mail.google.com/mail/u/?authuser=victor000000%40gmail.com#all/{message_id}"
+    """Link to a message; BRAIN_GMAIL_ACCOUNT selects the signed-in account if set."""
+    account = os.environ.get("BRAIN_GMAIL_ACCOUNT", "").strip()
+    base = (
+        f"https://mail.google.com/mail/u/?authuser={quote(account)}" if account else "https://mail.google.com/mail/u/0/"
+    )
+    return f"{base}#all/{message_id}"
 
 
 def iso_from_internal(value: Any) -> str | None:
@@ -482,6 +492,9 @@ def is_research_candidate(meta: dict[str, Any]) -> tuple[bool, str]:
     if not subject:
         return False, "missing subject"
     lower = subject.lower()
+    event_markers = ("分享会", "presentation", "观众打分", "今晚", "结果公示", "获奖名单")
+    if any(token in lower for token in event_markers):
+        return False, "event/announcement marker"
     whitelist = ("alpha agent workflow", "alpha idea", "alpha ideas series", "投研逻辑")
     hard_administrative = (
         "春节",
@@ -521,6 +534,17 @@ def is_research_candidate(meta: dict[str, Any]) -> tuple[bool, str]:
         "喜报",
         "确认",
         "注册",
+        "aqp is live",
+        "tag your best",
+        "重要提醒",
+        "规则说明",
+        "邀请条件",
+        "评奖",
+        "china alpha competition",
+        "cac 2026",
+        "start submitting",
+        "结果公示",
+        "获奖名单",
     )
     if any(token in lower for token in hard_administrative) and not any(token in lower for token in whitelist):
         return False, "administrative/non-research marker"

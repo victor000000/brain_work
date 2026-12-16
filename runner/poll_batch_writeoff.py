@@ -18,25 +18,25 @@ def _write_off_no_result(conn, info, data, status, children, alpha_id, age, now)
     None means the body carries a result (children or an alpha) and the caller
     should keep going down the normal completion path.
     """
-    # A finished-without-result response: ERROR/FAIL body status, or an empty
-    # body that has neither children nor an alpha. Observed 2026-10-03: the
-    # platform returns exactly this for freshly submitted batches that are
-    # still running — the children appear a minute or two later — so a batch
-    # younger than MIN_ERROR_AGE_SEC is always re-polled. Only past that age,
-    # and only when the condition repeats, is it written off.
+    # Even explicit ERROR labels can appear briefly while a young request's
+    # artifacts are being created. Keep the existing age/repeated-observation
+    # guard, but only apply it to explicit failure verdicts, never missing data.
     #
     # `not children` guards the ERROR status: the platform labels a multi-sim
     # parent ERROR while still listing its children, and those children are
     # fetched separately and carry the real result. Writing the batch off on
     # the parent's label alone discards simulations the budget has already
     # paid for — measured 2026-10-06, 13 of 25 written-off batches still had
-    # their 10 children under the ERROR parent. Only a body with nothing left
-    # to fetch is terminal.
-    #
-    # The guard is the negation of that condition: no children to fetch, and
-    # either an ERROR/FAIL status or no alpha on the parent.
-    if children or (status not in _ERROR_STATUSES and alpha_id):
+    # their 10 children under the ERROR parent. An alpha ID also provides an
+    # artifact to fetch before deciding the outcome.
+    if children or alpha_id:
         return None
+    # Missing artifacts, an empty body or a COMPLETE label without a result do
+    # not prove failure, however old the request is. Preserve its owner until
+    # an actual terminal verdict or retrievable artifact resolves it.
+    if status not in _ERROR_STATUSES:
+        info.pop("error_strikes", None)
+        return False
     if age < MIN_ERROR_AGE_SEC:
         plog.debug(
             "B%d: no-result body (status=%s) age=%.0fs < %ds — re-polling",

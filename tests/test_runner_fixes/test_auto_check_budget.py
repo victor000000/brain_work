@@ -19,7 +19,13 @@ def test_a_congested_run_stops_at_its_wall_clock_budget(monkeypatch, conn):
 
     def slow_preview(session, aid):
         seen.append(aid)
-        return [{"name": "LOW_SHARPE", "result": "PASS"}]
+        # Design 2026-11-05 (P0): the preview must carry DECIDED correlation
+        # arms or the alpha defers instead of reaching the submission step.
+        return [
+            {"name": "LOW_SHARPE", "result": "PASS"},
+            {"name": "PROD_CORRELATION", "result": "PASS", "value": 0.2},
+            {"name": "SELF_CORRELATION", "result": "PASS", "value": 0.2},
+        ]
 
     # One alpha costs 700s of the 1200s budget, so the second must be skipped.
     clock = {"t": 0.0}

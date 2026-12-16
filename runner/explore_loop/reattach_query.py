@@ -6,25 +6,35 @@ Split out of `runner/explore_loop/reattach_scan.py` (itself split from
 
 import time
 
+from core import reconciliation
 from runner.explore_loop.constants import elog
 
 # Stored timestamps are written by the submit path as text.
 _TS_FORMAT = "%Y-%m-%d %H:%M:%S UTC"
 
 
-def query_orphan_rows(conn, limit, max_age_sec, now):
+def query_orphan_rows(conn, limit, max_age_sec, now, known_live_parents=()):
     """SELECT the SUBMITTED parents that are still re-attachable.
 
     A parent qualifies when it is still SUBMITTED, has not stored a single-sim
-    alpha, and was submitted inside the staleness window. Completed children
-    do not exclude a multi-sim parent: a restart can interrupt child fetching
-    or leave a child's alpha unstored. Polling is idempotent, and only the
-    parent's terminal status proves its whole batch was handled.
+    alpha, and either falls inside the generic staleness window or has a
+    durable SUBMITTED probe receipt or is an explicitly verified handle.
+    The reconciliation ledger identifies parents already removed from active
+    polling. Completed children do not
+    exclude a multi-sim parent because a restart can interrupt result storage.
 
-    Most recent first, capped at `limit`. An unreadable scan yields no rows so
-    the caller re-attaches nothing rather than dying at startup.
+    Explicit handles first, then most recent, capped at `limit`. An unreadable
+    scan yields no rows so the caller can continue startup.
     """
     cutoff = time.strftime(_TS_FORMAT, time.gmtime(now - max_age_sec))
+    known_live_parents = list(known_live_parents)
+    reconciled_parents = [
+        entry["parent"]
+        for entry in reconciliation.load()
+        if isinstance(entry, dict)
+        and isinstance(entry.get("parent"), str)
+        and entry.get("reason") in (reconciliation.REASON_GONE, reconciliation.REASON_UNREADABLE)
+    ]
     try:
         return conn.execute(
             """
@@ -34,14 +44,22 @@ def query_orphan_rows(conn, limit, max_age_sec, now):
              WHERE s.status = 'SUBMITTED'
                AND s.parent_id IS NULL
                AND s.completed_at IS NOT NULL
-               AND s.completed_at >= ?
+               AND NOT list_contains(?::VARCHAR[], s.sim_id)
+               AND (
+                     s.completed_at >= ?
+                     OR list_contains(?::VARCHAR[], s.sim_id)
+                     OR EXISTS (
+                           SELECT 1 FROM probe_batches AS p
+                            WHERE p.parent_id = s.sim_id AND p.state = 'SUBMITTED'
+                        )
+                   )
                AND NOT EXISTS (
                      SELECT 1 FROM alpha_results AS a WHERE a.sim_id = s.sim_id
                    )
-             ORDER BY s.rowid DESC
+             ORDER BY list_contains(?::VARCHAR[], s.sim_id) DESC, s.rowid DESC
              LIMIT ?
             """,
-            (cutoff, limit),
+            (reconciled_parents, cutoff, known_live_parents, known_live_parents, limit),
         ).fetchall()
     except Exception as e:
         elog.warning("Re-attach scan failed: %s", e)

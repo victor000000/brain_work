@@ -1,5 +1,4 @@
-"""FIX 4 (+3): a FAILED/empty parent is a terminal error, and only a real
-result counts as success."""
+"""Repeated explicit failures are terminal; missing results remain unresolved."""
 
 import time
 
@@ -8,19 +7,16 @@ from tests.test_runner_fixes.helpers import FakeResponse, batch_info
 from tests.test_runner_fixes.test_poll_batch_errors_helpers import session_for, stored_parent  # noqa: F401
 
 
-def test_empty_body_records_terminal_error(conn):
-    """Past the minimum age, two consecutive no-result reads call it dead."""
+def test_empty_body_never_proves_terminal_error(conn):
+    """Age and repeated empty responses cannot release an uncertain request."""
     info = batch_info(submitted_at=time.time() - 300)
-    first = pb.poll_batch(session_for(FakeResponse(200, json_data={})), info, conn)
-    assert first is False  # transient: re-poll
-
-    done = pb.poll_batch(session_for(FakeResponse(200, json_data={})), info, conn)
-    assert done is True
+    for _ in range(5):
+        assert pb.poll_batch(session_for(FakeResponse(200, json_data={})), info, conn) is False
     row = conn.execute("SELECT status, error_message FROM simulations WHERE sim_id='P1'").fetchone()
-    assert row[0] == "ERROR"
-    assert row[1]
-    err = conn.execute("SELECT error_message FROM sim_errors WHERE sim_id='P1'").fetchall()
-    assert len(err) == 1
+    assert row[0] == "SUBMITTED"
+    assert (
+        conn.execute("SELECT count(*) FROM information_schema.tables WHERE table_name='sim_errors'").fetchone()[0] == 0
+    )
 
 
 def test_fail_status_records_error(conn):

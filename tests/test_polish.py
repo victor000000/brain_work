@@ -1,5 +1,7 @@
 """Near-miss polishing: which alphas get queued, and when a batch runs."""
 
+import pytest
+
 from runner.explore_helpers import polish
 from storage.store_checks import POLISH_MIN_PASSES, store_checks
 from tests.test_polish_helpers import _alpha, _checks, conn
@@ -59,6 +61,16 @@ def test_a_converting_class_still_queues(conn):
     checks.append({"name": "PROD_CORRELATION", "result": "FAIL", "limit": 0.7, "value": 0.72})
     store_checks(conn, "A1", checks)
     assert conn.execute("SELECT COUNT(*) FROM polish_candidates").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize(("value", "limit", "queued"), [(0.54, 1.0, 0), (0.6, 1.0, 0), (0.61, 1.0, 1), (0.54, None, 1)])
+def test_japan_sharpe_polish_distinguishes_large_and_close_misses(conn, value, limit, queued):
+    _alpha(conn, region="ASI")
+    checks = _checks(POLISH_MIN_PASSES, 0)
+    checks.append({"name": "LOW_ASI_JPN_SHARPE", "result": "FAIL", "limit": limit, "value": value})
+    store_checks(conn, "A1", checks)
+    assert conn.execute("SELECT COUNT(*) FROM polish_candidates").fetchone()[0] == queued
+    assert conn.execute("SELECT fail_count FROM alpha_check_summary WHERE alpha_id='A1'").fetchone() == (1,)
 
 
 def test_too_few_passes_is_not_queued(conn):

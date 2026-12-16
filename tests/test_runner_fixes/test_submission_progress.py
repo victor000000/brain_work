@@ -101,8 +101,17 @@ def test_missing_or_undecided_progress_never_releases_or_invents_acceptance(conn
 def test_expired_progress_is_probed_only_once_and_never_reposted(conn, pending_owner):
     session, calls = session_for(FakeResponse(404))
     assert check_and_submit(session, conn, "P1") == "PENDING"
-    assert sum(url.endswith("/submit") for url, _ in calls) == 1
+    assert [url.rsplit("/", 1)[-1] for url, _ in calls] == ["P1", "submit"]
+    assert pending_owner.sleeps == []
+    assert conn.execute("SELECT attempts FROM check_deferrals WHERE alpha_id='P1'").fetchone() == (1,)
     assert needs_reconciliation(conn, "P1")
+
+
+def test_fresh_submission_waits_for_detail_even_without_progress_route(conn, pending_owner):
+    session, calls = session_for(FakeResponse(404), submitted_after=2)
+    assert verify_submit.verify_submission(session, conn, "P1") == "SUBMITTED"
+    assert [url.rsplit("/", 1)[-1] for url, _ in calls] == ["P1", "submit", "P1"]
+    assert pending_owner.sleeps == [verify_submit.VERIFY_POLL_INTERVAL_SEC]
 
 
 def test_progress_retry_after_is_bounded_by_observation_deadline(conn, pending_owner):

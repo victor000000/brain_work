@@ -54,11 +54,12 @@ def _count_undecided(conn, alpha_id):
         clog.warning("could not record the undecided round for %s: %s", alpha_id, e)
 
 
-def verify_submission(session, conn, alpha_id):
+def verify_submission(session, conn, alpha_id, *, reconciling=False):
     """After 201 from submit, check whether dateSubmitted is set.
 
     Bounded: total wait is capped at VERIFY_MAX_WAIT_SEC, then a clear PENDING
     outcome is returned instead of blocking the maintenance thread.
+    A later reconciliation defers immediately if the progress route returns 404.
     """
     deadline = time.monotonic() + VERIFY_MAX_WAIT_SEC
     try:
@@ -98,6 +99,10 @@ def verify_submission(session, conn, alpha_id):
                 progress = get_submission_progress(session, conn, alpha_id, timeout=min(20, remaining))
                 if progress.outcome is not None:
                     return progress.outcome
+                if reconciling and progress.unavailable:
+                    _count_undecided(conn, alpha_id)
+                    clog.info("%s: submission progress unavailable and date still absent, deferred", alpha_id)
+                    return "PENDING"
                 progress_available = not progress.unavailable
                 if progress.retry_after is not None and progress.retry_after > 0:
                     wait = max(1.0, progress.retry_after)

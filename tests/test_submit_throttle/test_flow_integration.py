@@ -23,17 +23,18 @@ def conn():
     c.close()
 
 
-def test_throttled_alpha_recorded_in_throttle_state(monkeypatch, conn):
+def test_throttled_alpha_recorded_in_throttle_state(monkeypatch, conn, allowed_alpha_session):
     from runner.submit import flow
 
     flow._reset_throttle_state()
+    monkeypatch.setattr(flow, "_scope_block_reason", lambda *a: "")
     monkeypatch.setattr(flow, "ensure_description", lambda *a, **k: None)
     monkeypatch.setattr(flow, "try_submit", lambda *a, **k: (429, None))
     monkeypatch.setattr(flow, "verify_submission", lambda *a, **k: "SUBMITTED")
     monkeypatch.setattr(flow, "fallback_get_check", lambda *a, **k: "FAIL:other")
     monkeypatch.setattr(flow, "update_alpha_status", lambda *a, **k: None)
 
-    result = flow.check_and_submit(MagicMock(), conn, "A1")
+    result = flow.check_and_submit(allowed_alpha_session, conn, "A1")
     assert result == "THROTTLED"
     assert len(flow._throttle_events[("CHN", "TOP2000U", 0)]) == 1
 
@@ -47,6 +48,7 @@ def test_held_alpha_queued_when_cooldown_active(monkeypatch, conn):
     for i in range(flow.THROTTLE_THRESHOLD):
         flow.record_throttle(cell, now=now + i * 0.1)
 
+    monkeypatch.setattr(flow, "_scope_block_reason", lambda *a: "")
     monkeypatch.setattr(flow, "ensure_description", lambda *a, **k: None)
     monkeypatch.setattr(
         flow,

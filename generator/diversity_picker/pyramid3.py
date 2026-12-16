@@ -68,6 +68,39 @@ EXPLORE_FLOOR = 0.10
 FILLED_CELL_SCORE = 2.0
 
 
+# How strongly the measured funnel may move a cell's weight. The modifier is
+# a ratio to the prior and is clamped so one small-sample cell cannot take over
+# the draw; 1.0 means "no evidence, keep the existing calibration".
+STAGE_MODIFIER_MIN = 0.5
+STAGE_MODIFIER_MAX = 2.0
+
+
+def _stage_modifier(eligible):
+    """Per-cell multiplier from the measured funnel (design 2026-11-05, P1).
+
+    Headline yield rewarded a cell for *producing* alphas; this rewards it for
+    converting them (admissible -> native-qualified -> accepted). Any failure
+    returns an empty map, which leaves the caller''s weighting exactly as it was
+    before this change.
+    """
+    try:
+        from generator.diversity_picker import stage_yield
+
+        conn = getattr(_stage_modifier, "_conn", None)
+        if conn is None:
+            return {}
+        funnel = stage_yield.cell_funnel(conn)
+        out = {}
+        for row, _cfgs in eligible:
+            cell = (row[0], row[1])
+            rate = stage_yield.stage_rate(funnel, cell)
+            ratio = rate / stage_yield.PRIOR_ACCEPTED if stage_yield.PRIOR_ACCEPTED else 1.0
+            out[cell] = max(STAGE_MODIFIER_MIN, min(STAGE_MODIFIER_MAX, ratio))
+        return out
+    except Exception:
+        return {}
+
+
 def _weighted_choice(eligible):
     """Pick one (row, configs) pair weighted by score * max yield_posterior.
 
@@ -75,7 +108,11 @@ def _weighted_choice(eligible):
     yield-weighted share rather than being unselectable.
     """
     max_post = _max_posterior_per_rd()
-    weights = [(row[3] + FILLED_CELL_SCORE) * max_post.get((row[0], row[1]), _PRIOR_MEAN) for row, _cfgs in eligible]
+    modifier = _stage_modifier(eligible)
+    weights = [
+        (row[3] + FILLED_CELL_SCORE) * max_post.get((row[0], row[1]), _PRIOR_MEAN) * modifier.get((row[0], row[1]), 1.0)
+        for row, _cfgs in eligible
+    ]
     top = max(weights) if weights else 0.0
     if top > 0:
         weights = [max(w, EXPLORE_FLOOR * top) for w in weights]
@@ -91,7 +128,7 @@ def _weighted_choice(eligible):
     return eligible[-1]
 
 
-def pyramid3_weighted_pick(conn, configs):
+def pyramid3_weighted_pick(conn, configs, allowed_pyramids=None):
     """Pick a (region, universe, delay, target_category) tuple.
 
       1. Selects a target pyramid (region, delay, category) weighted by
@@ -101,16 +138,19 @@ def pyramid3_weighted_pick(conn, configs):
          weighted by per-universe yield_posterior.
       3. Returns ((region, universe, delay), category).
 
-    Falls back to weighted_pick_config + the pv pyramid when pyramid_targets
-    is empty or no eligible (region, delay, category) row maps to the supplied
-    configs. Always-on per design — no env var gating.
+    With a campaign restriction, only permitted pyramids with field coverage
+    may be drawn, including those without a current score. The unrestricted
+    picker falls back to a weighted config and the pv pyramid.
     """
     if not configs:
         return None, None
-    eligible = _eligible_rows(conn, configs)
+    eligible = _eligible_rows(conn, configs, allowed_pyramids)
     if not eligible:
+        if allowed_pyramids is not None:
+            return None, None
         return weighted_pick_config(configs), FALLBACK_CATEGORY
 
+    _stage_modifier._conn = conn
     row, universes_for_rd = _weighted_choice(eligible)
     category, score = row[2], row[3]
 

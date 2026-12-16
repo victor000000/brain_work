@@ -76,8 +76,30 @@ def poll_selected(session, conn, probe_id):
     if len(batches) != 1:
         raise ValueError("Cannot reconstruct selected parent")
     batch = batches[0]
+    # One-shot observers reconstruct batch memory on every invocation. Retain
+    # repeated explicit error observations across invocations, bound to the
+    # receipted parent, without altering or releasing the probe owner.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS selected_probe_poll_state ("
+        "probe_id VARCHAR PRIMARY KEY, parent_id VARCHAR NOT NULL, error_strikes INTEGER NOT NULL)"
+    )
+    prior = conn.execute(
+        "SELECT parent_id,error_strikes FROM selected_probe_poll_state WHERE probe_id=?", (probe_id,)
+    ).fetchone()
+    if prior is not None:
+        if prior[0] != owner[0] or type(prior[1]) is not int or not 0 <= prior[1] <= 2:
+            raise ValueError("Selected poll state differs from the owned parent")
+        batch["error_strikes"] = prior[1]
     report["poll_complete"] = poll_batch(session, batch, conn)
+    strikes = min(2, batch.get("error_strikes", 0))
+    conn.execute(
+        "INSERT INTO selected_probe_poll_state VALUES (?,?,?) ON CONFLICT(probe_id) "
+        "DO UPDATE SET parent_id=EXCLUDED.parent_id,error_strikes=EXCLUDED.error_strikes",
+        (probe_id, owner[0], strikes),
+    )
+    conn.commit()
     report["stored_status"] = conn.execute("SELECT status FROM simulations WHERE sim_id=?", (owner[0],)).fetchone()[0]
+    report["error_strikes"] = strikes
     report["next_poll_after_seconds"] = max(25, batch.get("retry_after") or 0)
     return report
 

@@ -8,6 +8,7 @@ from runner.settings_factory import make_settings
 
 
 def validate(monkeypatch, expression):
+    monkeypatch.setattr(probe_validation, "validate_atom_datasets", lambda *a: "pv1")
     monkeypatch.setattr(probe_validation, "target_pools", lambda *a: ({"close", "volume"}, set(), {"industry"}))
     monkeypatch.setattr(probe_validation, "load_operator_names", lambda *a: {"rank", "group_rank", "vec_avg"})
     settings = make_settings("USA", "TOP3000", 1, neutralization="MARKET", decay=0, truncation=0.08)
@@ -27,6 +28,8 @@ def test_sequential_bindings_preserve_expression(monkeypatch):
         "a = b; b = close; rank(a)",
         "a = a + close; rank(a)",
         "close = volume; rank(close)",
+        "cash = volume; rank(cash)",
+        "shares = close; rank(shares)",
         "a = close; a = volume; rank(a)",
         "a = close; rank(volume)",
         "a = close; vec_avg(a)",

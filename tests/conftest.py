@@ -12,10 +12,12 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
+from unittest.mock import Mock
 
 import duckdb
 import pytest
 
+from core import reconciliation
 from core.db import OperationalError
 
 _TMP_DIR = tempfile.mkdtemp(prefix="brain_test_")
@@ -54,6 +56,12 @@ def _isolate_template_ledger(tmp_path, monkeypatch):
     tests off each other.
     """
     monkeypatch.setenv("BRAIN_EXPR_TEMPLATE_PATH", str(tmp_path / "expr_templates.tsv"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_reconciliation_ledger(tmp_path, monkeypatch):
+    """Keep simulated poll owners out of the live recovery ledger."""
+    monkeypatch.setattr(reconciliation, "DEFAULT_PATH", tmp_path / "reconciliation_queue.json")
 
 
 # Redirect file logging. core.log_config builds LOG_DIR at import; core.log
@@ -134,3 +142,13 @@ def prod_conn():
         pytest.skip("production database has no field data — integration test")
     yield conn
     conn.close()
+
+
+@pytest.fixture
+def allowed_alpha_session():
+    """Supply readable, in-scope alpha details to tests of later submission stages."""
+    session = Mock(spec=["get"])
+    response = session.get.return_value
+    response.status_code = 200
+    response.json.return_value = {"regular": {"code": "rank(close)"}}
+    return session

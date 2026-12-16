@@ -8,6 +8,7 @@ decides a submission.
 from checker import auto_check
 from checker.auto_check_rank import by_expected_value
 from generator import corr_prior
+from storage.submission_requests import begin_request, needs_reconciliation
 from tests.test_runner_fixes.auto_check_helpers import _seed
 
 
@@ -59,6 +60,22 @@ def test_the_window_is_wider_than_the_batch():
     from checker.auto_check_queue import RERANK_WINDOW
 
     assert RERANK_WINDOW > 1
+
+
+def test_owned_reconciliation_cannot_fill_the_fresh_candidate_window(conn):
+    for i in range(8):
+        alpha_id = f"OWNED{i}"
+        _seed(conn, alpha_id, 3.0 - i / 10)
+        assert begin_request(conn, alpha_id, http_status=201)
+    _seed(conn, "FRESH", 1.7)
+    conn.execute("INSERT INTO check_deferrals (alpha_id, attempts, last_at) VALUES ('FRESH', 1, 'now')")
+    conn.commit()
+
+    assert auto_check._select_candidates(conn, 1) == [("FRESH", 1.7)]
+    for i in range(8):
+        _seed(conn, f"FRESH{i}", 1.6)
+    assert [aid for aid, _ in auto_check._select_candidates(conn, 2)] == ["FRESH0", "OWNED0"]
+    assert needs_reconciliation(conn, "OWNED0")
 
 
 def test_by_expected_value_truncates_to_the_limit():
