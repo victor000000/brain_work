@@ -15,7 +15,7 @@ results_dir=$(mktemp -d)
 PYTEST_ADDOPTS="--junitxml=$results_dir/results.xml" CARGO_BUILD_JOBS=2 make ci
 ```
 
-`make ci` runs docs-check, format-check, lint, typecheck, security, deadcode, test and rust-ci. The last target builds the vendored fastplus crate and runs `cargo test --locked`. With all crates cached, set `CARGO_NET_OFFLINE=true` for a disconnected run. Installation prerequisites are in [Setup](SETUP.md).
+`make ci` runs docs-check, format-check, lint, typecheck, security, deadcode, test, rust-ci and rust-release. The parser gates run `cargo test --locked` and compile the optimized library with the same lockfile. Neither step installs a wheel or publishes a release. With all crates cached, set `CARGO_NET_OFFLINE=true` for a disconnected run. Installation prerequisites are in [Setup](SETUP.md).
 
 The **Offline validation** workflow runs on pushes, pull requests and manual dispatches. It installs the lock with pip on Ubuntu 24.04 and CPython 3.12, uses stable Rust, and gives the checkout read-only repository permissions. Pytest writes `test-results.xml` inside the job workspace. The retained Actions log contains the test summary. [Workflow](../.github/workflows/ci.yml)
 
@@ -36,6 +36,7 @@ BRAIN_TEST_OFFLINE=1 .venv/bin/python -m pytest --disable-socket -q \
 | `make typecheck`, `make security`, `make deadcode` | Run mypy, first-party Bandit and Vulture |
 | `make test`, `make cov` | Full offline Python tests, optionally with coverage |
 | `make rust-ci` | Build the locked native parser and run its tests |
+| `make rust-release` | Compile the optimized parser without installing it |
 | `make format`, `make all` | Can rewrite source formatting |
 
 ## Dependency and parser changes
@@ -49,9 +50,7 @@ uv pip compile --python .venv/bin/python requirements.txt requirements-dev.txt -
 Runtime uses the py-fastplus wheel. For an optimized build of the vendored Rust library, run the following after setting up the validation environment.
 
 ```bash
-parser_libdir=$(.venv/bin/python -m tools.python_library)
-PYO3_PYTHON="$PWD/.venv/bin/python" RUSTFLAGS="-L $parser_libdir" CARGO_BUILD_JOBS=2 \
-  cargo build --locked --release --manifest-path vendor/fastplus/Cargo.toml
+CARGO_BUILD_JOBS=2 make rust-release
 ```
 
 Rebuilding and reinstalling a **Python wheel** with `make fastplus` also needs uv on `PATH` and Maturin installed in the selected Python environment. That target builds into `/tmp/fpwheel` and reinstalls matching wheels, so use a dedicated build environment. The supported Maturin range is in the [parser build metadata](../vendor/fastplus/pyproject.toml). FASTEXPR operator counting and Python probe validation have separate tests.

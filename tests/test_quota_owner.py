@@ -67,3 +67,27 @@ def test_quota_body_detection():
     assert quota.note_quota_body('{"detail":"DAILY_SIMULATION_LIMIT_EXCEEDED"}')
     assert quota.note_quota_body('{"detail":"CONCURRENT_SIMULATION_LIMIT_EXCEEDED"}')
     assert not quota.note_quota_body('{"settings":{"neutralization":["bad"]}}')
+
+
+def test_http_date_uses_observation_clock():
+    now = _epoch(2000, 1, 1)
+    state = quota.observe_response(429, {"Retry-After": "Sat, 01 Jan 2000 00:01:00 GMT"}, now=now)
+    assert state["blocked_until"] == now + 60
+    assert not quota.may_dispatch(state, now=now + 59)[0]
+    assert quota.may_dispatch(state, now=now + 60)[0]
+
+
+def test_invalid_retry_falls_back_to_reset():
+    now = _epoch(2000, 1, 1)
+    for raw in ("-inf", "inf", "NaN", "1e100"):
+        state = quota.observe_response(429, {"Retry-After": raw, "X-RateLimit-Reset": str(now + 90)}, now=now)
+        assert state["blocked_until"] == now + 90
+        assert state["source"] == "x_ratelimit_reset"
+
+
+def test_unrepresentable_reset_uses_backoff():
+    now = _epoch(2000, 1, 1)
+    for raw in ("inf", "1e100"):
+        state = quota.observe_response(429, {"X-RateLimit-Reset": raw}, now=now)
+        assert state["blocked_until"] == now + quota.BASE_BACKOFF_SEC
+        assert not quota.may_dispatch(state, now=now)[0]

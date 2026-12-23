@@ -22,8 +22,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
-from datetime import UTC, datetime
+from datetime import UTC
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
@@ -41,6 +42,15 @@ QUOTA_DETAILS = (
 )
 
 
+def _valid_epoch(value):
+    """Only persist deadlines we can render in may_dispatch."""
+    try:
+        time.gmtime(value)
+    except (ValueError, OverflowError, OSError):
+        return False
+    return True
+
+
 def _retry_after(headers, now):
     """Seconds from a Retry-After header (int or HTTP date), else None."""
     raw = (headers or {}).get("Retry-After")
@@ -54,7 +64,7 @@ def _retry_after(headers, now):
     except (TypeError, ValueError):
         pass
     else:
-        return max(value, 0.0) if value == value and value != float("inf") else None
+        return max(value, 0.0) if math.isfinite(value) and _valid_epoch(now + max(value, 0.0)) else None
     try:
         when = parsedate_to_datetime(text)
     except (TypeError, ValueError, OverflowError):
@@ -63,7 +73,7 @@ def _retry_after(headers, now):
         return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=UTC)
-    return max((when - datetime.now(UTC)).total_seconds(), 0.0)
+    return max(when.timestamp() - now, 0.0)
 
 
 def _reset_epoch(headers):
@@ -76,7 +86,7 @@ def _reset_epoch(headers):
     except (TypeError, ValueError):
         return None
     # A small value is a duration, not an epoch.
-    return value if value > 10_000_000 else None
+    return value if value > 10_000_000 and _valid_epoch(value) else None
 
 
 def load(path=DEFAULT_PATH):

@@ -4,9 +4,12 @@ brain_work generates expressions for WorldQuant BRAIN, runs simulations, stores 
 
 ## Start here
 
-Use a fresh checkout of the published repository on Linux or WSL, with GNU Make and CPython 3.12. With uv installed, run these commands from the repository root.
+Use a fresh checkout of the published repository on Linux or WSL, with GNU Make and CPython 3.12. With GitHub CLI and uv installed, start in a directory where you can create a new checkout. The unset command clears deployment paths for this shell.
 
 ```bash
+gh repo clone victor000000/brain_work
+cd brain_work
+unset BRAIN_LOG_DIR BRAIN_BUDGET_STATE_PATH BRAIN_EXPR_TEMPLATE_PATH
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python --require-hashes -r requirements-ci.txt
 uv pip check --python .venv/bin/python
@@ -27,6 +30,25 @@ The first installation needs package access or a populated cache. The unit suite
 | Choose a CLI by its side effects | [Tools](tools/README.md) |
 | Verify and publish a source release | [Publication](PUBLICATION.md) |
 | Browse the guides and historical references | [Documentation index](docs/README.md) |
+
+## Try a quota decision offline
+
+Run this example from the checkout after setup. It uses a synthetic response and keeps state in memory. No credentials, database or network connection are needed.
+
+```bash
+.venv/bin/python - <<'PY'
+from core import quota
+
+state = quota.observe_response(429, {"Retry-After": "30"}, now=1000)
+for second in (1029, 1030):
+    allowed, reason = quota.may_dispatch(state, now=second)
+    print(second, allowed, reason)
+PY
+```
+
+Expect `1029 False` followed by `1030 True`. The recorded delay expires exactly at the deadline. This example exercises [core.quota](core/quota.py) in isolation. It cannot establish live capacity or authorize a submission. The runner has separate [budget settings](docs/CONFIGURATION.md#runtime-paths).
+
+To check HTTP dates and malformed headers, run `BRAIN_TEST_OFFLINE=1 .venv/bin/python -m pytest --disable-socket -q tests/test_quota_owner.py`. If pytest rejects `--disable-socket`, reinstall the pinned validation dependencies in the selected environment. For build and database errors, see [Troubleshooting](docs/TROUBLESHOOTING.md).
 
 ## Research and deployment
 

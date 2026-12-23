@@ -1,4 +1,4 @@
-.PHONY: docs-check setup setup-dev install-service progress lint format format-check test cov typecheck security deadcode complexity check ci all health profile sweep start stop status blacklist-update fastplus rust-ci
+.PHONY: docs-check setup setup-dev install-service progress lint format format-check test cov typecheck security deadcode complexity check ci all health profile sweep start stop status blacklist-update fastplus rust-ci rust-release
 
 # Keep runtime and quality checks on the same host Python 3.12 environment.
 PYTHON ?= $(CURDIR)/.venv/bin/python
@@ -71,7 +71,7 @@ RUSTFLAGS ?= -L $(PYTHON_LIBDIR)
 
 check: lint test security  ## Run all quality checks
 
-ci: docs-check format-check lint typecheck security deadcode test rust-ci  ## CI gate — must be green before merging
+ci: docs-check format-check lint typecheck security deadcode test rust-ci rust-release  ## CI gate — must be green before merging
 
 all: format lint test security deadcode typecheck complexity rust-ci  ## Full quality suite
 
@@ -146,6 +146,9 @@ blacklist-update:
 rust-ci:
 	@command -v cargo >/dev/null 2>&1 || { echo "cargo not found — install from https://rustup.rs (the vendored fastplus crate needs it)"; exit 1; }
 	cd vendor/fastplus && PATH="$$HOME/.cargo/bin:$$PATH" PYO3_PYTHON="$(abspath $(PYTHON))" RUSTFLAGS="$(RUSTFLAGS)" LD_LIBRARY_PATH="$(PYTHON_LIBDIR):$${LD_LIBRARY_PATH:-}" cargo test --locked --quiet
+
+rust-release:
+	PYO3_PYTHON="$(abspath $(PYTHON))" RUSTFLAGS="$(RUSTFLAGS)" cargo build --locked --release --manifest-path vendor/fastplus/Cargo.toml
 
 fastplus:
 	@command -v cargo >/dev/null 2>&1 || { echo "cargo not found — install from https://rustup.rs"; exit 1; }
